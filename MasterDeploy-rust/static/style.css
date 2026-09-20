@@ -1286,6 +1286,7 @@ input:focus, select:focus { outline: 1px solid var(--accent-color); box-shadow: 
     text-align: right;
     outline: none;
     -moz-appearance: textfield;
+    appearance: textfield;
 }
 
 .win-zoom-manual-input::-webkit-outer-spin-button,
