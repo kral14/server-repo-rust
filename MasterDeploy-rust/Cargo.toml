@@ -1,6 +1,6 @@
 [package]
 name = "masterdeploy-rust"
-version = "1.0.191"
+version = "1.0.192"
 edition = "2021"
 
 [dependencies]
