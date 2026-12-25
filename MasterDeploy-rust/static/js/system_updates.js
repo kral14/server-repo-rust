@@ -158,6 +158,20 @@ function renderVersionCards() {
     }).join('');
 }
 
+function classifyUpdateErrorTitle(status, errMsg) {
+    const msg = String(errMsg || '').toLowerCase();
+    if (status === 401 || status === 403) {
+        return 'İcazə / Sessiya Xətası';
+    }
+    if (msg.includes('yolverilməz') || msg.includes('tapılmadı') || msg.includes('təsdiqlənmədi') || msg.includes('manifest')) {
+        return 'Versiya / Reyestr Xətası';
+    }
+    if (msg.includes('docker pull') || msg.includes('pull')) {
+        return 'Docker Pull Xətası';
+    }
+    return 'Yeniləmə Xətası';
+}
+
 async function confirmVersionSwitch(version, isRollback) {
     const versionObj = systemVersions.find(x => x.version === version);
     const action = isRollback ? 'geri qayıtmaq' : 'yüksəltmək';
@@ -192,7 +206,7 @@ async function confirmVersionSwitch(version, isRollback) {
                     showVersionSwitchProgress(version);
                 } else {
                     const errMsg = await res.text();
-                    showInfoCard('❌ Keçid Baş tutmadı', 'Docker Pull Xətası', errMsg);
+                    showInfoCard('❌ Keçid Baş tutmadı', classifyUpdateErrorTitle(res.status, errMsg), errMsg);
                 }
             } catch (e) {
                 // Şəbəkə kəsilməsi (fetch-in yarıda qalması) serverin sönməsi deməkdir.

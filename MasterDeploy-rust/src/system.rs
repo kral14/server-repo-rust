@@ -405,6 +405,134 @@ pub async fn clear_activity_logs(
     Ok(Json(true))
 }
 
+pub const MANIFEST_ACCEPT_HEADER: &str = "application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json";
+
+pub async fn check_ghcr_manifest_exists(
+    client: &reqwest::Client,
+    registry_base: &str,
+    repo: &str,
+    version: &str,
+    github_token: &str,
+) -> Result<bool, String> {
+    #[derive(serde::Deserialize)]
+    struct GhcrToken {
+        token: String,
+    }
+
+    let base = registry_base.trim_end_matches('/');
+    let token_url = format!("{}/token?scope=repository:{}:pull", base, repo);
+    let trimmed_token = github_token.trim();
+
+    let mut bearer: Option<String> = None;
+    if !trimmed_token.is_empty() {
+        if let Ok(res) = client
+            .get(&token_url)
+            .header("User-Agent", "DeployMaster")
+            .basic_auth("kral14", Some(trimmed_token))
+            .send()
+            .await
+        {
+            if res.status().is_success() {
+                if let Ok(token_obj) = res.json::<GhcrToken>().await {
+                    if !token_obj.token.trim().is_empty() {
+                        bearer = Some(token_obj.token);
+                    }
+                }
+            }
+        }
+    }
+
+    if bearer.is_none() {
+        match client
+            .get(&token_url)
+            .header("User-Agent", "DeployMaster")
+            .send()
+            .await
+        {
+            Ok(res) if res.status().is_success() => {
+                if let Ok(token_obj) = res.json::<GhcrToken>().await {
+                    if !token_obj.token.trim().is_empty() {
+                        bearer = Some(token_obj.token);
+                    }
+                }
+            }
+            Ok(res) => {
+                return Err(format!("GHCR token cavabı: HTTP {}", res.status().as_u16()));
+            }
+            Err(e) => {
+                return Err(crate::utils::mask_secrets(
+                    &format!("GHCR token əlaqə xətası: {}", e),
+                    &[trimmed_token],
+                ));
+            }
+        }
+    }
+
+    let Some(token) = bearer else {
+        return Err("GHCR token cavabı boş oldu.".to_string());
+    };
+
+    let manifest_url = format!("{}/v2/{}/manifests/{}", base, repo, version);
+    let manifest_res = client
+        .head(&manifest_url)
+        .header("User-Agent", "DeployMaster")
+        .header("Authorization", format!("Bearer {}", token))
+        .header("Accept", MANIFEST_ACCEPT_HEADER)
+        .send()
+        .await
+        .map_err(|e| {
+            crate::utils::mask_secrets(
+                &format!("GHCR manifest sorğu xətası: {}", e),
+                &[trimmed_token],
+            )
+        })?;
+
+    if manifest_res.status().is_success() {
+        Ok(true)
+    } else if manifest_res.status() == reqwest::StatusCode::NOT_FOUND {
+        Ok(false)
+    } else {
+        Err(format!(
+            "GHCR manifest cavabı: HTTP {}",
+            manifest_res.status().as_u16()
+        ))
+    }
+}
+
+pub fn format_docker_error(prefix: &str, stderr: &str, stdout: &str, secret: &str) -> String {
+    let raw = if !stderr.trim().is_empty() {
+        stderr.trim()
+    } else {
+        stdout.trim()
+    };
+    let masked = crate::utils::mask_secrets(raw, &[secret]);
+    let compact = masked.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" | ");
+    let snippet: String = compact.chars().take(300).collect();
+    if snippet.is_empty() {
+        prefix.to_string()
+    } else {
+        format!("{}: {}", prefix, snippet)
+    }
+}
+
+pub fn build_updater_inspect_format() -> &'static str {
+    "--format={{.Image}} {{range $p, $conf := .HostConfig.PortBindings}}{{(index $conf 0).HostPort}}{{end}}"
+}
+
+pub fn build_updater_script(current_image_id: &str, host_port: &str, image: &str) -> String {
+    if !current_image_id.is_empty() {
+        format!(
+            "sleep 3 && docker stop masterdeploy && docker rm masterdeploy && (docker rmi -f {} || true) && docker run -d --name masterdeploy --restart always -p {}:3000 -v /data/masterdeploy:/app/data -v /var/run/docker.sock:/var/run/docker.sock -v ~/.ssh:/root/.ssh -e PORT=3000 '{}' && docker image prune -f",
+            current_image_id, host_port, image
+        )
+    } else {
+        format!(
+            "sleep 3 && docker stop masterdeploy && docker rm masterdeploy && docker run -d --name masterdeploy --restart always -p {}:3000 -v /data/masterdeploy:/app/data -v /var/run/docker.sock:/var/run/docker.sock -v ~/.ssh:/root/.ssh -e PORT=3000 '{}' && docker image prune -f",
+            host_port, image
+        )
+    }
+}
+
 pub async fn trigger_system_update(
     State(state): State<AppState>,
     Json(payload): Json<UpdatePayload>
@@ -422,33 +550,29 @@ pub async fn trigger_system_update(
     
     let github_token = token_row.map(|r| r.0).unwrap_or_default();
 
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(10))
+        .build()
+        .unwrap_or_default();
+
     let mut check_success = false;
-    
-    if !github_token.is_empty() {
-        let client = reqwest::Client::new();
-        let token_url = "https://ghcr.io/token?scope=repository:kral14/server-repo-rust:pull";
-        let token_res = client.get(token_url)
-            .header("User-Agent", "DeployMaster")
-            .send()
-            .await;
-            
-        if let Ok(res) = token_res {
-            #[derive(serde::Deserialize)]
-            struct GhcrToken { token: String }
-            if let Ok(token_obj) = res.json::<GhcrToken>().await {
-                let manifest_url = format!("https://ghcr.io/v2/kral14/server-repo-rust/manifests/{}", version);
-                let manifest_res = client.head(&manifest_url)
-                    .header("User-Agent", "DeployMaster")
-                    .header("Authorization", format!("Bearer {}", token_obj.token))
-                    .send()
-                    .await;
-                    
-                if let Ok(m_res) = manifest_res {
-                    if m_res.status().is_success() {
-                        check_success = true;
-                    }
-                }
-            }
+    let mut check_detail = String::new();
+
+    match check_ghcr_manifest_exists(
+        &client,
+        "https://ghcr.io",
+        "kral14/server-repo-rust",
+        &version,
+        &github_token,
+    )
+    .await
+    {
+        Ok(true) => check_success = true,
+        Ok(false) => {
+            check_detail = format!("'{}' manifesti GHCR-da tapılmadı (HTTP 404).", version);
+        }
+        Err(err) => {
+            check_detail = err;
         }
     }
     
@@ -458,26 +582,49 @@ pub async fn trigger_system_update(
             .output()
             .await;
             
-        if let Ok(out) = output {
-            if out.status.success() {
+        match output {
+            Ok(out) if out.status.success() => {
                 check_success = true;
+            }
+            Ok(out) => {
+                let stderr = String::from_utf8_lossy(&out.stderr);
+                let stdout = String::from_utf8_lossy(&out.stdout);
+                check_detail = format_docker_error(
+                    &format!("'{}' manifest yoxlaması uğursuz oldu", version),
+                    &stderr,
+                    &stdout,
+                    &github_token,
+                );
+            }
+            Err(e) => {
+                check_detail = format_docker_error(
+                    "docker manifest inspect icra edilə bilmədi",
+                    &e.to_string(),
+                    "",
+                    &github_token,
+                );
             }
         }
     }
 
     if !check_success {
-        return Err((StatusCode::BAD_REQUEST, format!("'{}' versiyasına aid Docker imici GHCR reyestrində tapılmadı və ya hələ build olunur. Zəhmət olmasa 1-2 dəqiqə sonra yenidən cəhd edin.", version)));
+        let detail = if check_detail.is_empty() {
+            format!("'{}' versiyasına aid Docker imici GHCR reyestrində tapılmadı və ya hələ build olunur. Zəhmət olmasa 1-2 dəqiqə sonra yenidən cəhd edin.", version)
+        } else {
+            format!("'{}' versiyasına aid Docker imici GHCR reyestrində təsdiqlənmədi. {}", version, check_detail)
+        };
+        return Err((StatusCode::BAD_REQUEST, detail));
     }
 
     let pull_res = tokio::process::Command::new("docker")
         .args(["pull", &image])
-        .status()
+        .output()
         .await;
 
     match pull_res {
-        Ok(status) if status.success() => {
+        Ok(out) if out.status.success() => {
             let inspect_output = tokio::process::Command::new("docker")
-                .args(["inspect", "--format={{.Id}} {{range $p, $conf := .HostConfig.PortBindings}}{{(index $conf 0).HostPort}}{{end}}", "masterdeploy"])
+                .args(["inspect", build_updater_inspect_format(), "masterdeploy"])
                 .output()
                 .await;
             
@@ -497,17 +644,7 @@ pub async fn trigger_system_update(
                 }
             }
 
-            let script = if !current_image_id.is_empty() {
-                format!(
-                    "sleep 3 && docker stop masterdeploy && docker rm masterdeploy && (docker rmi -f {} || true) && docker run -d --name masterdeploy --restart always -p {}:3000 -v /data/masterdeploy:/app/data -v /var/run/docker.sock:/var/run/docker.sock -v ~/.ssh:/root/.ssh -e PORT=3000 '{}' && docker image prune -f",
-                    current_image_id, host_port, image
-                )
-            } else {
-                format!(
-                    "sleep 3 && docker stop masterdeploy && docker rm masterdeploy && docker run -d --name masterdeploy --restart always -p {}:3000 -v /data/masterdeploy:/app/data -v /var/run/docker.sock:/var/run/docker.sock -v ~/.ssh:/root/.ssh -e PORT=3000 '{}' && docker image prune -f",
-                    host_port, image
-                )
-            };
+            let script = build_updater_script(&current_image_id, &host_port, &image);
 
             let _ = std::process::Command::new("docker")
                 .args(["run", "-d", "--rm", "--name", "masterdeploy-updater", "-v", "/var/run/docker.sock:/var/run/docker.sock", &image, "sh", "-c", &script])
@@ -515,20 +652,137 @@ pub async fn trigger_system_update(
 
             Ok(StatusCode::OK)
         }
-        _ => {
-            Err((StatusCode::BAD_REQUEST, "Docker pull xətası baş verdi. Yenidən cəhd edin.".to_string()))
+        Ok(out) => {
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            Err((
+                StatusCode::BAD_REQUEST,
+                format_docker_error("Docker pull xətası baş verdi", &stderr, &stdout, &github_token),
+            ))
         }
+        Err(e) => Err((
+            StatusCode::BAD_REQUEST,
+            format_docker_error("docker pull icra edilə bilmədi", &e.to_string(), "", &github_token),
+        )),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::http::{HeaderMap, StatusCode as HttpStatus};
+    use axum::routing::{get, head};
 
     #[tokio::test]
     async fn test_version_format() {
         let Json(val) = get_version().await;
         assert_eq!(val["name"], "DeployMaster");
         assert!(!val["version"].as_str().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_check_ghcr_manifest_sends_accept_and_falls_back_to_anonymous() {
+        let app = Router::new()
+            .route(
+                "/token",
+                get(|headers: HeaderMap| async move {
+                    if headers.get("authorization").is_some() {
+                        return (HttpStatus::UNAUTHORIZED, Json(serde_json::json!({"errors": []})));
+                    }
+                    (HttpStatus::OK, Json(serde_json::json!({"token": "anon-tok"})))
+                }),
+            )
+            .route(
+                "/v2/kral14/server-repo-rust/manifests/v1.0.188",
+                head(|headers: HeaderMap| async move {
+                    let accept = headers
+                        .get("accept")
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("");
+                    if !accept.contains("application/vnd.oci.image.manifest.v1+json")
+                        || !accept.contains("application/vnd.oci.image.index.v1+json")
+                    {
+                        return HttpStatus::NOT_FOUND;
+                    }
+                    let auth = headers
+                        .get("authorization")
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("");
+                    if auth == "Bearer anon-tok" {
+                        HttpStatus::OK
+                    } else {
+                        HttpStatus::UNAUTHORIZED
+                    }
+                }),
+            );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let base = format!("http://{}", addr);
+        let client = reqwest::Client::new();
+
+        let ok_anon = check_ghcr_manifest_exists(
+            &client,
+            &base,
+            "kral14/server-repo-rust",
+            "v1.0.188",
+            "",
+        )
+        .await
+        .unwrap();
+        assert!(ok_anon);
+
+        let stale_tok = format!("{}{}", "ghp_", "MockStaleTokenForUnitTest123456");
+        let ok_stale_fallback = check_ghcr_manifest_exists(
+            &client,
+            &base,
+            "kral14/server-repo-rust",
+            "v1.0.188",
+            &stale_tok,
+        )
+        .await
+        .unwrap();
+        assert!(ok_stale_fallback);
+
+        let missing = check_ghcr_manifest_exists(
+            &client,
+            &base,
+            "kral14/server-repo-rust",
+            "v9.9.9",
+            "",
+        )
+        .await
+        .unwrap();
+        assert!(!missing);
+
+        handle.abort();
+    }
+
+    #[test]
+    fn test_format_docker_error_masks_secret_and_preserves_stderr() {
+        let secret = format!("{}{}", "ghp_", "SecretTokenForMaskTest12345");
+        let raw_stderr = format!("Error response from daemon: denied with {}", secret);
+        let msg = format_docker_error(
+            "Docker pull xətası baş verdi",
+            &raw_stderr,
+            "",
+            &secret,
+        );
+        assert!(msg.contains("Docker pull xətası baş verdi"));
+        assert!(msg.contains("denied with"));
+        assert!(!msg.contains(&secret));
+    }
+
+    #[test]
+    fn test_updater_inspect_uses_image_and_preserves_locked_volume() {
+        assert!(build_updater_inspect_format().contains("{{.Image}}"));
+        assert!(!build_updater_inspect_format().contains("{{.Id}}"));
+        let script = build_updater_script("sha256:abc", "3000", "ghcr.io/kral14/server-repo-rust:v1.0.188");
+        assert!(script.contains("-v /data/masterdeploy:/app/data"));
+        assert!(script.contains("docker rmi -f sha256:abc"));
     }
 }
