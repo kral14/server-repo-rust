@@ -4,13 +4,26 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <style>
+        html.md-restoring { background: var(--bg-color, #131921); }
+        .md-restoring body { opacity: 0; pointer-events: none; }
+        .md-restoring *, .md-restoring *::before, .md-restoring *::after {
+            animation-duration: 0s !important; animation-delay: 0s !important; transition: none !important;
+        }
+    </style>
+    <script>
+        if (sessionStorage.getItem('active_tab')) {
+            document.documentElement.classList.add('md-restoring');
+            window.mdRestoreTimeout = setTimeout(() => document.documentElement.classList.remove('md-restoring'), 4000);
+        }
+    </script>
     <title>DeployMaster Dashboard</title>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link
         href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700&family=Space+Grotesk:wght@400;500;600&display=swap"
         rel="stylesheet">
-    <link rel="stylesheet" href="/style.css?v=21">
+    <link rel="stylesheet" href="/style.css?v=22">
     <link rel="icon" type="image/png" href="/favicon.png">
     <!-- Lucide Icons -->
     <script src="https://unpkg.com/lucide@latest/dist/umd/lucide.min.js"></script>
@@ -25,7 +38,7 @@
     </script>
 </head>
 
-<body>
+<body id="md-dashboard-page">
     <!-- Ambient Background Lights -->
     <div class="ambient-glow glow-1"></div>
     <div class="ambient-glow glow-2"></div>
@@ -59,7 +72,7 @@
             <div class="topbar-nav-wrapper">
                 <button class="topbar-nav-chip" data-topbar-tab="dashboard" onclick="openDesktopWindow('dashboard')">
                     <i data-lucide="layout-dashboard"></i>
-                    <span>Dashboard</span>
+                    <span data-i18n="nav.dashboard">Dashboard</span>
                 </button>
             </div>
 
@@ -67,7 +80,7 @@
             <div class="topbar-nav-wrapper">
                 <button class="topbar-nav-chip" data-topbar-tab="servers" onclick="openDesktopWindow('servers')">
                     <i data-lucide="server"></i>
-                    <span>Serverlər</span>
+                    <span data-i18n="nav.servers">Serverlər</span>
                     <svg class="chip-arrow" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
                 </button>
                 <div class="topbar-nav-dropdown">
@@ -113,7 +126,7 @@
             <div class="topbar-nav-wrapper">
                 <button class="topbar-nav-chip" data-topbar-tab="applications" onclick="openDesktopWindow('applications')">
                     <i data-lucide="rocket"></i>
-                    <span>Layihələr</span>
+                    <span data-i18n="nav.apps">Layihələr</span>
                     <svg class="chip-arrow" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
                 </button>
                 <div class="topbar-nav-dropdown">
@@ -168,14 +181,6 @@
                         </div>
                         <span class="dropdown-item-badge badge-purple">Nəzarət</span>
                     </button>
-                    <button class="topbar-dropdown-item" onclick="navigateDesktopSubTab('background-services', 'tunnels')">
-                        <div class="dropdown-item-icon"><i data-lucide="cloud"></i></div>
-                        <div class="dropdown-item-info">
-                            <span class="dropdown-item-title">3. Multi-Node Tünellər & VM</span>
-                            <span class="dropdown-item-desc">TryCloudflare və paylanmış tünellər</span>
-                        </div>
-                        <span class="dropdown-item-badge badge-green">Tünel</span>
-                    </button>
                     <button class="topbar-dropdown-item" onclick="navigateDesktopSubTab('background-services', 'logs')">
                         <div class="dropdown-item-icon"><i data-lucide="activity"></i></div>
                         <div class="dropdown-item-info">
@@ -183,14 +188,6 @@
                             <span class="dropdown-item-desc">Canlı əməliyyatların real-vaxt axını</span>
                         </div>
                         <span class="dropdown-item-badge badge-amber">Loqlar</span>
-                    </button>
-                    <button class="topbar-dropdown-item" onclick="openTunnelLinkHistoryModal()">
-                        <div class="dropdown-item-icon"><i data-lucide="history"></i></div>
-                        <div class="dropdown-item-info">
-                            <span class="dropdown-item-title">5. Tünel Link Tarixçəsi & Qeydlər</span>
-                            <span class="dropdown-item-desc">Təyin olunan və qüvvədən düşən linklər</span>
-                        </div>
-                        <span class="dropdown-item-badge badge-blue">Tarixçə</span>
                     </button>
                 </div>
             </div>
@@ -234,7 +231,7 @@
                         <div class="dropdown-item-icon"><i data-lucide="cloud"></i></div>
                         <div class="dropdown-item-info">
                             <span class="dropdown-item-title">Cloud Kimlikləri</span>
-                            <span class="dropdown-item-desc">Cloudflare və provayder tokenləri</span>
+                            <span class="dropdown-item-desc">Provayder tokenləri</span>
                         </div>
                     </button>
                     <button class="topbar-dropdown-item" onclick="if(typeof ktShowOverlay==='function') ktShowOverlay('kt-ssh-overlay');">
@@ -259,13 +256,13 @@
         </div>
 
         <div class="topbar-right">
-            <button id="theme-toggle-btn" class="topbar-action-btn icon-only" title="Temanı Dəyiş">
+            <select id="md-lang-select" data-i18n-aria-label="nav.langSelect" aria-label="Dil seçimi" onchange="if(window.mdI18n) window.mdI18n.setLanguage(this.value)" style="background: rgba(255,255,255,0.07); color: #e2e8f0; border: 1px solid rgba(255,255,255,0.16); border-radius: 6px; padding: 3px 6px; font-size: 0.72rem; font-weight: 600; cursor: pointer;"><option value="az" style="background:#0f172a;color:#f8fafc;">AZ</option><option value="en" style="background:#0f172a;color:#f8fafc;">EN</option><option value="tr" style="background:#0f172a;color:#f8fafc;">TR</option><option value="ru" style="background:#0f172a;color:#f8fafc;">RU</option></select><button id="theme-toggle-btn" class="topbar-action-btn icon-only" data-i18n-title="nav.themeToggle" title="Temanı Dəyiş">
                 <span id="theme-icon" style="display: inline-flex; align-items: center; justify-content: center;"><i data-lucide="sun" style="width: 14px; height: 14px; color: #fbbf24;"></i></span>
             </button>
             <button id="debug-toggle-btn" class="topbar-action-btn icon-only" onclick="toggleDebugMode()" title="Debug Rejimi">
                 <i data-lucide="bug" style="width: 14px; height: 14px; color: #ffb86c;"></i>
             </button>
-            <button class="topbar-action-btn icon-only" onclick="window.location.reload()" title="Səhifəni Yenilə">
+            <button class="topbar-action-btn icon-only" id="md-refresh-data" title="Məlumatları yenilə">
                 <i data-lucide="rotate-cw"></i>
             </button>
         </div>
@@ -280,52 +277,55 @@
                 }
             </script>
             <nav class="nav-menu">
-                <button class="nav-btn active" data-tab="dashboard" title="Dashboard">
+                <button class="nav-btn" data-tab="dashboard" title="Dashboard" aria-label="Dashboard">
                     <i data-lucide="layout-dashboard" style="color: #38bdf8;"></i>
-                    <span>Dashboard</span>
+                    <span data-i18n="nav.dashboard">Dashboard</span>
                 </button>
-                <button class="nav-btn" data-tab="servers" title="Serverlər">
+                <button class="nav-btn" data-tab="servers" title="Serverlər" aria-label="Serverlər">
                     <i data-lucide="server" style="color: #818cf8;"></i>
-                    <span>Serverlər</span>
+                    <span data-i18n="nav.servers">Serverlər</span>
                 </button>
-                <button class="nav-btn" data-tab="keys-tokens" title="Açarlar və Tokenlər">
+                <button class="nav-btn" data-tab="keys-tokens" title="Açarlar və Tokenlər" aria-label="Açarlar və Tokenlər">
                     <i data-lucide="key-round" style="color: #facc15;"></i>
-                    <span>Açarlar və Tokenlər</span>
+                    <span data-i18n="nav.keysTokens">Açarlar və Tokenlər</span>
                 </button>
-                <button class="nav-btn" data-tab="applications" title="Layihələr">
+                <button class="nav-btn" data-tab="applications" title="Layihələr" aria-label="Layihələr">
                     <i data-lucide="rocket" style="color: #f43f5e;"></i>
-                    <span>Layihələr</span>
+                    <span data-i18n="nav.apps">Layihələr</span>
                 </button>
-                <button class="nav-btn" data-tab="background-services" title="Arxa Plan və Auto-Deploy">
+                <button class="nav-btn" data-tab="background-services" title="Arxa Plan və Auto-Deploy" aria-label="Arxa Plan və Auto-Deploy">
                     <i data-lucide="cpu" style="color: #00d2ff;"></i>
-                    <span>Arxa Plan və Auto-Deploy</span>
+                    <span data-i18n="nav.autodeploy">Arxa Plan və Auto-Deploy</span>
                 </button>
  
-                <button class="nav-btn" onclick="showModal('plugins-modal')" title="Modullar (Plugins)" style="margin-top: 1rem; border-top: 1px solid var(--card-border); border-radius: 0; padding-top: 1.5rem;">
+                <button class="nav-btn" onclick="showModal('plugins-modal')" title="Modullar (Plugins)" aria-label="Modullar (Plugins)" style="margin-top: 1rem; border-top: 1px solid var(--card-border); border-radius: 0; padding-top: 1.5rem;">
                     <i data-lucide="puzzle" style="color: #a78bfa;"></i>
-                    <span>Modullar (Plugins)</span>
+                    <span data-i18n="nav.plugins">Modullar (Plugins)</span>
                 </button>
-                <button class="nav-btn" onclick="showModal('activity-log-modal')" title="Fəaliyyət Jurnalı" style="margin-top: 0.5rem;">
+                <button class="nav-btn" id="mfa-open" onclick="openMfa()" aria-label="İki mərhələli giriş"><i data-lucide="shield-check"></i><span>Təhlükəsizlik · 2FA</span></button>
+                <script src="/js/mfa.js?v=1" defer></script>
+                <button class="nav-btn" onclick="showModal('activity-log-modal')" title="Fəaliyyət Jurnalı" aria-label="Fəaliyyət Jurnalı" style="margin-top: 0.5rem;">
                     <i data-lucide="file-text" style="color: #34d399;"></i>
-                    <span>Fəaliyyət Jurnalı</span>
+                    <span data-i18n="nav.activityLogs">Fəaliyyət Jurnalı</span>
                 </button>
             </nav>
 
             <div class="status-footer" title="Server Aktivdir (Rust)">
                 <div class="status-indicator online"></div>
-                <span>Server Aktivdir (Rust)</span>
+                <span data-i18n="nav.serverOnline">Server Aktivdir (Rust)</span>
             </div>
         </aside>
 
         <!-- Main Content Area -->
         <main class="main-content">
-            <section id="tab-dashboard" class="tab-section active">
+            <section id="tab-dashboard" class="tab-section" style="display:none!important">
                 <header class="tab-header">
                     <h2 style="display: flex; align-items: center; gap: 8px;">
                         <i data-lucide="layout-dashboard" style="width: 24px; height: 24px; color: #38bdf8;"></i>
                         <span>İdarəetmə Paneli (Dashboard)</span>
                     </h2>
                     <p>Sisteminizin ümumi işləmə göstəriciləri</p>
+                    <button type="button" class="btn btn-secondary" onclick="openHelpCenter()">İstifadə təlimatı</button>
                 </header>
 
                 <div class="stats-grid">
@@ -342,6 +342,15 @@
                         <p class="stat-val green">Stabil</p>
                     </div>
                 </div>
+
+                
+                <details class="info-box" ontoggle="if (this.open) loadDatabaseBackups()">
+                    <summary data-i18n="backup.title">Verilənlər bazasının ehtiyat nüsxələri</summary>
+                    <button type="button" id="backup-create" class="btn btn-primary"
+                        onclick="loadDatabaseBackups(true)" data-i18n="backup.create">Ehtiyat nüsxə yarat</button>
+                    <p id="backup-status" role="status"></p>
+                    <ul id="backup-history"></ul>
+                </details>
 
                 <div class="info-box">
                     <h3 style="display: flex; align-items: center; gap: 8px;">
@@ -392,21 +401,27 @@
         // Qlobal fallback - hər hansı modul hələ yüklənməyibsə belə interfeysin çökməsinin qarşısını alır
         window.addActivityLog = window.addActivityLog || function(msg, type, mod) { console.log('[LOG-FALLBACK]', msg, type, mod); };
     </script>
+    <script src="/js/i18n.js?v=1"></script>
     <script src="/js/window_manager.js?v=10"></script>
     <script src="/js/activity_logs.js?v=5"></script>
     <script src="/js/servers_module.js?v=5"></script>
     <script src="/js/applications_module.js?v=10"></script>
-    <script src="/js/wizard_module.js?v=5"></script>
+    <script src="/js/wizard_module.js?v=6"></script>
     <script src="/js/deploy_terminal.js?v=3"></script>
-    <script src="/js/app_details_module.js?v=8"></script>
+    <script src="/js/app_details_module.js?v=9"></script>
     <script src="/js/system_updates.js?v=4"></script>
-    <script src="/js/help_center.js?v=3"></script>
-    <script src="/js/cloudflare_plugins.js?v=7"></script>
+    <script src="/js/help_center.js?v=4"></script>
+    <script src="/js/public_gateway.js"></script>
+    <script src="/js/gateway.js?v=2"></script>
+    <script src="/js/wireguard.js?v=1"></script>
+    <script src="/js/plugins.js?v=12"></script>
     <script src="/js/ssh_keys_helpers.js?v=3"></script>
     <script src="/js/background_services.js?v=19"></script>
     <script src="/js/keys_tokens.js?v=4"></script>
     <script src="/js/postgres_module.js?v=10"></script>
-    <script src="/app.js?v=8.5"></script>
+    <script src="/js/auth_module.js?v=3"></script>
+    <script src="/js/database_backups.js?v=1"></script>
+    <script src="/app.js?v=8.7"></script>
 
 
     <script>

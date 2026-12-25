@@ -1,8 +1,23 @@
+// Clipboard and password managers can flatten PEM wrapping.
+function normalizeServerKey(value) {
+    const raw = value.replace(/\\r\\n|\\n/g, '\n').trim();
+    const m = raw.match(/^-----BEGIN ((?:(?:RSA|EC|DSA|OPENSSH) )?PRIVATE KEY)-----([\s\S]+?)-----END \1-----$/);
+    if (!m) return raw;
+    const body = m[2].replace(/\\r\\n|\\n|\s/g, '');
+    if (!/^[A-Za-z0-9+/]+={0,2}$/.test(body)) return raw;
+    return '-----BEGIN ' + m[1] + '-----\n' + body.match(/.{1,64}/g).join('\n') + '\n-----END ' + m[1] + '-----\n';
+}
+
 // Load servers from Rust API
-async function loadServers() {
+let serverListSeq=0;
+async function loadServers({manual=false}={}) {
+    const seq=++serverListSeq;
     try {
         const res = await fetch('/api/servers');
+        if (!res.ok) throw Error('HTTP '+res.status);
         const servers = await res.json();
+        if (seq!==serverListSeq) return;
+        if (!Array.isArray(servers)) throw Error('Invalid server list');
 
         const serversList = document.getElementById('servers-list');
         const serverSelect = document.getElementById('app-server');
@@ -11,15 +26,21 @@ async function loadServers() {
         if (statCount) statCount.innerText = servers.length;
 
         if (servers.length === 0) {
-            if (serversList) serversList.innerHTML = `<div class="no-data">Hələ heç bir server əlavə edilməyib.</div>`;
-            if (serverSelect) serverSelect.innerHTML = `<option value="">Öncə server əlavə edin</option>`;
+            serversList?.removeAttribute('data-render-hash');
+            serverSelect?.removeAttribute('data-options-hash');
+            currentServersList=[];
+            currentSelectedServerId=null;
+            if (serversList) serversList.innerHTML = `<div class="no-data"><span data-i18n="list.0">Hələ heç bir server əlavə edilməyib.</span></div>`;
+            if (serverSelect) serverSelect.innerHTML = `<option value="" data-i18n="list.1">Öncə server əlavə edin</option>`;
             return;
         }
 
-        const currentServerOptionsHash = servers.map(s => s.id).join(',');
+        const currentServerOptionsHash = JSON.stringify(servers.map(s=>[s.id,s.ip,s.name]));
         if (serverSelect && serverSelect.getAttribute('data-options-hash') !== currentServerOptionsHash) {
             serverSelect.setAttribute('data-options-hash', currentServerOptionsHash);
-            serverSelect.innerHTML = servers.map(s => `<option value="${s.id}">${s.name} (${s.ip})</option>`).join('');
+            const previous=serverSelect.value;
+            serverSelect.replaceChildren(...servers.map(s=>new Option(s.name+' ('+s.ip+')',s.id)));
+            if (servers.some(s=>s.id===previous)) serverSelect.value=previous;
         }
 
         currentServersList = servers;
@@ -33,24 +54,36 @@ async function loadServers() {
             labelEl.innerText = `Seçilib: ${selectedServer.name}`;
         }
 
-        const serversHash = JSON.stringify(servers.map(s => `${s.id}_${s.name}_${s.ip}_${s.ssh_user}`));
+        const serversHash = JSON.stringify(servers.map(s => `${s.id}_${s.name}_${s.ip}_${s.ssh_user}_${s.host_key_status}_${s.host_key_fingerprint || ''}`));
         if (serversList && serversList.getAttribute('data-render-hash') !== serversHash) {
             serversList.setAttribute('data-render-hash', serversHash);
             serversList.innerHTML = servers.map(s => {
             const isSelected = s.id === currentSelectedServerId;
             const selectedClass = isSelected ? 'selected-server-card' : '';
+            const hkStatus = s.host_key_status || (s.ip === 'local' ? 'local' : 'unverified');
+            let hkBadgeHtml = '';
+            if (hkStatus === 'local') {
+                hkBadgeHtml = `<span id="host-key-badge-${s.id}" style="font-size: 0.68rem; padding: 0.1rem 0.42rem; border-radius: 10px; background: rgba(56,189,248,0.12); color: #38bdf8;">🏠 Yerli</span>`;
+            } else if (hkStatus === 'trusted') {
+                hkBadgeHtml = `<span id="host-key-badge-${s.id}" onclick="event.stopPropagation(); openHostKeyModal('${s.id}')" title="${s.host_key_algorithm || ''} ${s.host_key_fingerprint || ''}" style="font-size: 0.68rem; padding: 0.1rem 0.42rem; border-radius: 10px; background: rgba(16,185,129,0.14); color: #34d399; cursor: pointer;">🔒 Host-Key OK</span>`;
+            } else if (hkStatus === 'mismatch') {
+                hkBadgeHtml = `<span id="host-key-badge-${s.id}" onclick="event.stopPropagation(); openHostKeyModal('${s.id}')" style="font-size: 0.68rem; padding: 0.1rem 0.42rem; border-radius: 10px; background: rgba(239,68,68,0.2); color: #f87171; border: 1px solid rgba(239,68,68,0.45); cursor: pointer; font-weight: 700;"><span data-i18n="list.3">⚠️ Açar Dəyişib</span></span>`;
+            } else {
+                hkBadgeHtml = `<span id="host-key-badge-${s.id}" onclick="event.stopPropagation(); openHostKeyModal('${s.id}')" style="font-size: 0.68rem; padding: 0.1rem 0.42rem; border-radius: 10px; background: rgba(245,158,11,0.16); color: #fbbf24; border: 1px solid rgba(245,158,11,0.4); cursor: pointer;"><span data-i18n="list.4">🔑 Təsdiqlə</span></span>`;
+            }
             return `
             <div class="list-item server-card ${selectedClass}" data-server-id="${s.id}" onclick="selectServer('${s.id}')" style="display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding: 0.6rem 1rem; border-radius: 10px; cursor: pointer; transition: all 0.2s; background: var(--card-bg); border: 1px solid var(--card-border); flex-wrap: wrap;">
                 <!-- Left Section: Server Name, Badge & IP/User on 1 Line -->
                 <div class="item-info" style="display: flex; align-items: center; gap: 0.6rem; min-width: 220px;">
                     <div style="width: 32px; height: 32px; background: rgba(0, 210, 255, 0.1); border: 1px solid rgba(0, 210, 255, 0.2); border-radius: 8px; display: flex; align-items: center; justify-content: center; flex-shrink: 0;"><i data-lucide="server" style="width: 17px; height: 17px; color: #00d2ff;"></i></div>
                     <div>
-                        <div style="display: flex; align-items: center; gap: 0.4rem;">
+                        <div style="display: flex; align-items: center; gap: 0.4rem; flex-wrap: wrap;">
                             <strong style="font-size: 0.95rem; color: #fff; white-space: nowrap;">${s.name}</strong>
                             <span id="status-${s.id}" class="server-status-badge" style="font-size: 0.7rem; padding: 0.1rem 0.4rem; border-radius: 10px; background: rgba(255,255,255,0.08); color: #aaa; cursor: pointer; display: inline-flex; align-items: center; gap: 3px;" onclick="event.stopPropagation(); openServerConnModal('${s.id}')"><i data-lucide="activity" style="width: 11px; height: 11px;"></i> Yoxla</span>
+                            ${hkBadgeHtml}
                         </div>
                         <div style="font-size: 0.75rem; color: var(--text-secondary); white-space: nowrap; margin-top: 0.1rem;">
-                            <span><strong>IP:</strong> ${s.ip}</span> | <span><strong>İstifadəçi:</strong> ${s.ssh_user}</span>
+                            <span><strong>IP:</strong> ${s.ip}</span> | <span><strong><span data-i18n="list.5">İstifadəçi:</span></strong> ${s.ssh_user}</span>
                         </div>
                     </div>
                 </div>
@@ -107,10 +140,7 @@ async function loadServers() {
                 </div>
             </div>`;
         }).join('');
-        }
-
-        if (window.lucide && typeof lucide.createIcons === 'function') {
-            lucide.createIcons();
+            window.lucide?.createIcons({root:serversList});
         }
 
         // Automatically load metrics for each server card
@@ -120,6 +150,8 @@ async function loadServers() {
             updateDebugDimensions();
         }
     } catch (e) {
+        if (e && e.name === 'AbortError') return;
+        if (manual) throw e;
         console.error("Failed to load servers", e);
     }
 }
@@ -130,6 +162,12 @@ async function loadServerLiveMetrics(serverId) {
         if (!res.ok) return;
         const data = await res.json();
         
+        const badge = document.getElementById('status-' + serverId);
+        if (badge && data.total_ram_mb > 0 && !serverRetryState[serverId]?.busy) {
+            badge.textContent = 'Qoşulub ✅';
+            badge.style.color = '#00e676';
+            badge.title = '';
+        }
         // RAM
         const ramPct = data.ram_percent || 0;
         const ramBar = document.getElementById(`ram-bar-${serverId}`);
@@ -262,7 +300,7 @@ function toggleServerConsole(serverId) {
 
     const container = document.getElementById('modal-console-container');
     if (container) {
-        container.innerHTML = serverConsoleLogs[serverId] || `[Sistem] "${server.name}" serverinin konsolu aktivdir. Qoşulma yoxlanarkən çıxan loqlar burada görünəcək.`;
+        container.textContent = serverConsoleLogs[serverId] || `[Sistem] "${server.name}" serverinin konsolu aktivdir. Qoşulma yoxlanarkən çıxan loqlar burada görünəcək.`;
         container.style.color = '#4ade80';
     }
     showModal('server-console-modal');
@@ -565,7 +603,7 @@ async function handleCreateServer(event) {
         name: document.getElementById('srv-name').value,
         ip: document.getElementById('srv-ip').value,
         ssh_user: document.getElementById('srv-user').value,
-        ssh_key: document.getElementById('srv-key').value,
+        ssh_key: normalizeServerKey(document.getElementById('srv-key').value),
         ssh_key_id: document.getElementById('srv-key-id').value || null,
     };
 
@@ -577,10 +615,14 @@ async function handleCreateServer(event) {
         });
 
         if (res.ok) {
+            const created = await res.json().catch(() => null);
             closeModal('server-modal');
             document.getElementById('server-form').reset();
             addActivityLog(`Server əlavə edildi: ${payload.name} (${payload.ip})`, 'server');
-            loadServers();
+            await loadServers();
+            if (created && created.id && created.host_key_status === 'unverified') {
+                openHostKeyModal(created.id);
+            }
         } else {
             const errText = await res.text();
             addActivityLog(`Server yaratma uğursuz: ${errText}`, 'error');
@@ -623,7 +665,7 @@ async function handleUpdateServer(event) {
         name: document.getElementById('edit-srv-name').value,
         ip: document.getElementById('edit-srv-ip').value,
         ssh_user: document.getElementById('edit-srv-user').value,
-        ssh_key: document.getElementById('edit-srv-key').value,
+        ssh_key: normalizeServerKey(document.getElementById('edit-srv-key').value),
         ssh_key_id: document.getElementById('edit-srv-key-id').value || null,
     };
 
@@ -659,14 +701,14 @@ function logToServerConsole(id, text, color = '#4ade80') {
     if (currentModalServerId === id) {
         const container = document.getElementById('modal-console-container');
         if (container) {
-            container.innerHTML = text;
+            container.textContent = text;
             container.style.color = color;
         }
     }
 }
 
 // Check real server connection via backend SSH check with custom retry & pause loop
-async function checkConnection(id) {
+async function checkConnection(id, retry = false) {
     const statusEl = document.getElementById(`status-${id}`);
     
     // Get user-customized settings for this server
@@ -680,6 +722,12 @@ async function checkConnection(id) {
     }
     const state = serverRetryState[id];
 
+    if (state.busy) return false;
+    clearTimeout(state.timer);
+    if (!retry) {
+        state.isPaused = false;
+        state.failCount = 0;
+    }
     if (state.isPaused) {
         if (statusEl) {
             statusEl.innerHTML = `⏳ Fasilə (${pauseMin} dəq gözlənilir...)`;
@@ -695,15 +743,18 @@ async function checkConnection(id) {
         statusEl.style.background = 'rgba(255,255,255,0.05)';
     }
 
+    state.busy = true;
+    let timeoutId;
     try {
         const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), 15000);
+        timeoutId = setTimeout(() => controller.abort(), 15000);
         const res = await fetch(`/api/servers/${id}/check`, { signal: controller.signal });
         clearTimeout(timeoutId);
 
         if (res.ok) {
             const data = await res.json();
             if (data.success) {
+                if (statusEl) statusEl.title = "";
                 state.failCount = 0; // Reset fail count on success
                 if (statusEl) {
                     statusEl.innerHTML = `Qoşulub ✅`;
@@ -714,6 +765,17 @@ async function checkConnection(id) {
                 // Also trigger live metrics update
                 loadServerLiveMetrics(id);
                 return true;
+            } else if (data.host_key_error_code === 'SSH_HOST_KEY_UNVERIFIED' || data.host_key_error_code === 'SSH_HOST_KEY_MISMATCH') {
+                const isMismatch = data.host_key_error_code === 'SSH_HOST_KEY_MISMATCH';
+                if (statusEl) {
+                    statusEl.innerHTML = isMismatch ? `⚠️ Açar Dəyişib` : `🔑 Təsdiq Lazım`;
+                    statusEl.style.color = isMismatch ? '#f87171' : '#fbbf24';
+                    statusEl.style.background = isMismatch ? 'rgba(239,68,68,0.16)' : 'rgba(245,158,11,0.16)';
+                }
+                logToServerConsole(id, `[${new Date().toLocaleTimeString()}] 🛡️ ${data.error}`, isMismatch ? '#f87171' : '#fbbf24');
+                loadServers();
+                openHostKeyModal(id);
+                return false;
             } else {
                 throw new Error(data.error || 'Qoşulma xətası');
             }
@@ -738,10 +800,10 @@ async function checkConnection(id) {
             logToServerConsole(id, `[${new Date().toLocaleTimeString()}] ❌ ${maxRetries} dəfə uğursuz cəhd. ${pauseMin} dəqiqə fasilə rejiminə keçildi.\nSon xəta: ${errMsg}`, '#ff1744');
 
             // Unpause after pauseMin minutes and reset failCount
-            setTimeout(() => {
+            state.timer = setTimeout(() => {
                 state.isPaused = false;
                 state.failCount = 0;
-                checkConnection(id);
+                checkConnection(id, true);
             }, pauseMin * 60 * 1000);
 
         } else {
@@ -754,12 +816,16 @@ async function checkConnection(id) {
             logToServerConsole(id, `[${new Date().toLocaleTimeString()}] ⚠️ Uğursuz cəhd ${state.failCount}/${maxRetries}. ${retrySec} saniyə sonra təkrar cəhd ediləcək...\nXəta: ${errMsg}`, '#ff9800');
 
             // Retry after retrySec seconds
-            setTimeout(() => {
-                checkConnection(id);
+            state.timer = setTimeout(() => {
+                checkConnection(id, true);
             }, retrySec * 1000);
         }
 
+        if (statusEl) statusEl.title = errMsg;
         return false;
+    } finally {
+        clearTimeout(timeoutId);
+        state.busy = false;
     }
 }
 
@@ -810,6 +876,185 @@ async function setupServer(id, name) {
         console.error("Setup error", e);
         addActivityLog(`Server hazırlıq xətası: ${name}`, 'error');
         showInfoCard('❌ Bağlantı Xətası', 'Serverə qoşula bilmədi.', e.message);
+    }
+}
+
+let currentProbedHostKey = null;
+
+async function openHostKeyModal(serverId) {
+    currentProbedHostKey = null;
+    if (typeof ensureModalsLoaded === 'function') {
+        await ensureModalsLoaded();
+    }
+    const server = currentServersList.find(s => s.id === serverId);
+    const idInput = document.getElementById('hk-server-id');
+    const titleEl = document.getElementById('hk-server-title');
+    const ipEl = document.getElementById('hk-server-ip');
+    const errorBox = document.getElementById('hk-error-box');
+    const probeBox = document.getElementById('hk-probe-box');
+    const trustBtn = document.getElementById('hk-trust-btn');
+    const retrustBtn = document.getElementById('hk-retrust-btn');
+
+    if (idInput) idInput.value = serverId;
+    if (titleEl) titleEl.innerText = server ? server.name : 'Server';
+    if (ipEl) ipEl.innerText = server ? server.ip : '--';
+    if (errorBox) { errorBox.style.display = 'none'; errorBox.innerText = ''; }
+    if (probeBox) probeBox.style.display = 'none';
+    if (trustBtn) trustBtn.style.display = 'none';
+    if (retrustBtn) retrustBtn.style.display = 'none';
+
+    await refreshHostKeyModalData(serverId);
+    if (typeof showModal === 'function') {
+        await showModal('server-host-key-modal');
+    } else {
+        const modal = document.getElementById('server-host-key-modal');
+        if (modal) modal.style.display = 'flex';
+    }
+}
+
+async function refreshHostKeyModalData(serverId) {
+    const statusPill = document.getElementById('hk-status-pill');
+    const mismatchAlert = document.getElementById('hk-mismatch-alert');
+    const mismatchDetails = document.getElementById('hk-mismatch-details');
+    const savedBox = document.getElementById('hk-saved-box');
+    const savedFp = document.getElementById('hk-saved-fingerprint');
+    const savedMeta = document.getElementById('hk-saved-meta');
+    const probeBtn = document.getElementById('hk-probe-btn');
+
+    try {
+        const res = await fetch(`/api/servers/${serverId}/host-key`);
+        if (!res.ok) throw new Error(await res.text());
+        const data = await res.json();
+
+        const st = data.host_key_status || 'unverified';
+        if (statusPill) {
+            if (st === 'trusted') {
+                statusPill.innerText = (window.mdI18n ? (statusPill.setAttribute("data-i18n", "ui.48"), window.mdI18n.t("ui.48")) : '🔒 Etibarlı (Trusted)');
+                statusPill.style.background = 'rgba(16,185,129,0.16)';
+                statusPill.style.color = '#34d399';
+            } else if (st === 'mismatch') {
+                statusPill.innerText = (window.mdI18n ? (statusPill.setAttribute("data-i18n", "ui.49"), window.mdI18n.t("ui.49")) : '⚠️ Açar Dəyişib (Bloklanıb)');
+                statusPill.style.background = 'rgba(239,68,68,0.2)';
+                statusPill.style.color = '#f87171';
+            } else if (st === 'local') {
+                statusPill.innerText = (window.mdI18n ? (statusPill.setAttribute("data-i18n", "ui.50"), window.mdI18n.t("ui.50")) : '🏠 Yerli (SSH Yoxdur)');
+                statusPill.style.background = 'rgba(56,189,248,0.15)';
+                statusPill.style.color = '#38bdf8';
+            } else {
+                statusPill.innerText = (window.mdI18n ? (statusPill.setAttribute("data-i18n", "ui.51"), window.mdI18n.t("ui.51")) : '🔑 Təsdiqlənməyib');
+                statusPill.style.background = 'rgba(245,158,11,0.16)';
+                statusPill.style.color = '#fbbf24';
+            }
+        }
+
+        if (probeBtn) probeBtn.style.display = st === 'local' ? 'none' : 'inline-flex';
+
+        if (savedBox) {
+            if (data.fingerprint) {
+                savedBox.style.display = 'block';
+                if (savedFp) savedFp.innerText = data.fingerprint;
+                if (savedMeta) savedMeta.innerText = `Alqoritm: ${data.algorithm || '--'} | Təsdiq: ${data.trusted_at || '--'}`;
+            } else {
+                savedBox.style.display = 'none';
+            }
+        }
+
+        if (mismatchAlert) {
+            if (st === 'mismatch') {
+                mismatchAlert.style.display = 'block';
+                if (mismatchDetails) {
+                    mismatchDetails.innerText = `Əvvəlki: ${data.fingerprint || '--'} | Yeni görünən: ${data.mismatch_fingerprint || 'Təyin olunmayıb (Probe edin)'}`;
+                }
+            } else {
+                mismatchAlert.style.display = 'none';
+            }
+        }
+    } catch (e) {
+        const errorBox = document.getElementById('hk-error-box');
+        if (errorBox) {
+            errorBox.innerText = 'Host-key məlumatı alınmadı: ' + e.message;
+            errorBox.style.display = 'block';
+        }
+    }
+}
+
+async function probeServerHostKey() {
+    const serverId = document.getElementById('hk-server-id')?.value;
+    if (!serverId) return;
+
+    const errorBox = document.getElementById('hk-error-box');
+    const probeBox = document.getElementById('hk-probe-box');
+    const trustBtn = document.getElementById('hk-trust-btn');
+    const retrustBtn = document.getElementById('hk-retrust-btn');
+    const probeBtn = document.getElementById('hk-probe-btn');
+
+    if (errorBox) { errorBox.style.display = 'none'; errorBox.innerText = ''; }
+    if (probeBtn) { probeBtn.disabled = true; probeBtn.innerText = (window.mdI18n ? (probeBtn.setAttribute("data-i18n", "ui.52"), window.mdI18n.t("ui.52")) : '⏳ Oxunur...'); }
+
+    try {
+        const res = await fetch(`/api/servers/${serverId}/host-key/probe`, { method: 'POST' });
+        if (!res.ok) throw new Error(await res.text());
+        const data = await res.json();
+
+        await refreshHostKeyModalData(serverId);
+
+        if (data.probed) {
+            currentProbedHostKey = data.probed;
+            if (probeBox) probeBox.style.display = 'block';
+            const algoEl = document.getElementById('hk-probed-algo');
+            const fpEl = document.getElementById('hk-probed-fingerprint');
+            if (algoEl) algoEl.innerText = `Alqoritm: ${data.probed.algorithm}`;
+            if (fpEl) fpEl.innerText = data.probed.fingerprint;
+
+            const isMismatch = data.host_key_status === 'mismatch' || data.key_changed;
+            if (trustBtn) trustBtn.style.display = !isMismatch && data.host_key_status !== 'trusted' ? 'inline-flex' : 'none';
+            if (retrustBtn) retrustBtn.style.display = isMismatch || data.host_key_status === 'trusted' ? 'inline-flex' : 'none';
+        }
+        await loadServers();
+    } catch (e) {
+        if (errorBox) {
+            errorBox.innerText = 'Fingerprint oxuma xətası: ' + e.message;
+            errorBox.style.display = 'block';
+        }
+    } finally {
+        if (probeBtn) { probeBtn.disabled = false; probeBtn.innerText = (window.mdI18n ? (probeBtn.setAttribute("data-i18n", "ui.53"), window.mdI18n.t("ui.53")) : '🔍 Fingerprint Oxu (Probe)'); }
+    }
+}
+
+async function confirmServerHostKey(isRetrust) {
+    const serverId = document.getElementById('hk-server-id')?.value;
+    if (!serverId || !currentProbedHostKey) return;
+
+    const errorBox = document.getElementById('hk-error-box');
+    const endpoint = isRetrust
+        ? `/api/servers/${serverId}/host-key/retrust`
+        : `/api/servers/${serverId}/host-key/trust`;
+
+    try {
+        const res = await fetch(endpoint, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                fingerprint: currentProbedHostKey.fingerprint,
+                public_key: currentProbedHostKey.public_key,
+                algorithm: currentProbedHostKey.algorithm,
+            }),
+        });
+        if (!res.ok) throw new Error(await res.text());
+
+        showToast(isRetrust ? 'Server host açarı yenidən etibara alındı!' : 'Server host açarı təsdiqləndi!', 'success');
+        await loadServers();
+        void checkConnection(serverId);
+        await refreshHostKeyModalData(serverId);
+        const trustBtn = document.getElementById('hk-trust-btn');
+        const retrustBtn = document.getElementById('hk-retrust-btn');
+        if (trustBtn) trustBtn.style.display = 'none';
+        if (retrustBtn) retrustBtn.style.display = 'none';
+    } catch (e) {
+        if (errorBox) {
+            errorBox.innerText = 'Etibar əməliyyatı xətası: ' + e.message;
+            errorBox.style.display = 'block';
+        }
     }
 }
 

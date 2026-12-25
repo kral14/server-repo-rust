@@ -7,3 +7,5 @@ masterdeploy.db
 masterdeploy.db.backup
 temp_*
 
+
+.masterdeploy-dev/

@@ -3,7 +3,267 @@ let wizSelectedSource = '';
 let wizSelectedRepo = null; // { full_name, private, clone_url }
 let wizSelectedBuildOption = 'buildpack';
 
-function showCreateServiceTab() {
+const draftKey = 'md.create.v1';
+const draftFields = ['app-name','app-repo','app-port','app-branch','app-memory','app-cpu',
+    'deploy-type','registry-image','bp-work-dir','df-work-dir','df-path','df-target'];
+const wizField = id => document.getElementById('wiz-' + id);
+let pendingWizardServer = '';
+let wizardPortEdited = false;
+let wizardActive = false;
+function getWizardDraft() {
+    try {
+        const d = JSON.parse(sessionStorage.getItem(draftKey));
+        if (d?.fields && Date.now()-d.time < 86400000) return d;
+    } catch {}
+    return null;
+}
+function renderWizardDraft() {
+    const header = document.querySelector('#tab-applications .tab-header-btn');
+    if (!header) return;
+    let button = document.getElementById('resume-wizard');
+    const draft = getWizardDraft();
+    if (!draft) { button?.remove(); return; }
+    if (!button) {
+        button = document.createElement('button');
+        button.className = 'btn btn-secondary';
+        button.id = 'resume-wizard';
+        button.onclick = () => showCreateServiceTab();
+        header.append(button);
+    }
+    button.textContent = 'Qaralama · ' + (draft.fields['app-name'] || 'Davam et').slice(0,32);
+}
+function clearWizardDraft() {
+    wizardActive = false;
+    try { sessionStorage.removeItem(draftKey); } catch {}
+    renderWizardDraft();
+}
+function saveWizardDraft() {
+    if (!wizardActive) return;
+    const fields = {};
+    for (const id of draftFields) {
+        const value = wizField(id)?.value || '';
+        if (['app-repo','registry-image'].includes(id) &&
+            (/[?#]/.test(value) || (value.includes('@') && !/^git@[\w.-]+:/.test(value)))) continue;
+        fields[id] = value;
+    }
+    const env = Array.from(document.querySelectorAll('#wiz-env-vars-container .wiz-env-key'))
+        .map(el=>el.value.trim()).filter(k=>/^[A-Za-z_][A-Za-z0-9_]*$/.test(k));
+    const draft = {fields, env, time:Date.now(), build:wizSelectedBuildOption,
+        server:pendingWizardServer || wizField('app-server')?.value || '',
+        step:Number(document.querySelector('#create-service-modal .wizard-step.active')?.id.slice(-1)) || 1};
+    try {
+        sessionStorage.setItem(draftKey, JSON.stringify(draft));
+        renderWizardDraft();
+    } catch {
+        const notice = document.getElementById('draft-status');
+        if (notice) notice.textContent = 'Brauzer qaralamanı saxlaya bilmədi.';
+    }
+}
+function setupWizardDraft() {
+    const modal = document.getElementById('create-service-modal');
+    const body = modal.querySelector('.modal-body');
+    if (!document.getElementById('draft-status')) {
+        const bar = document.createElement('div');
+        bar.className = 'uc-draft-bar';
+        bar.innerHTML = '<span id="draft-status"></span><button type="button" class="btn btn-secondary">Sıfırla</button>';
+        bar.querySelector('button').onclick = () => {
+            if (!confirm('Qaralama və daxil edilmiş məlumatlar silinsin?')) return;
+            clearWizardDraft();
+            showCreateServiceTab();
+        };
+        body.prepend(bar);
+        const update = e => {
+            if (bar.contains(e.target)) return;
+            if (e.target.id === 'wiz-app-port') wizardPortEdited = true;
+            if (e.target.id === 'wiz-app-server') pendingWizardServer = '';
+            saveWizardDraft();
+        };
+        modal.addEventListener('input',update);
+        modal.addEventListener('change',update);
+        modal.addEventListener('click', e=>{
+            if (e.target.closest('.uc-env-copy-btn')) return;
+            if (e.target.closest('.source-card,.wiz-env-var-row,.wizard-step button,.build-card')) update(e);
+        },true);
+    }
+    const d = getWizardDraft();
+    document.getElementById('draft-status').textContent = (d ? 'Qaralama bərpa edildi. ' : 'Bu vərəqdə avtomatik saxlanır. ') +
+        'ENV dəyərləri, əmrlər, məxfi linklər və yüksək səlahiyyət seçimi saxlanmır.';
+    for (const id of ['bp-build-command','bp-run-command','df-entrypoint','df-command','bp-work-dir','df-work-dir','df-path','df-target']) {
+        if (wizField(id)) wizField(id).value = '';
+    }
+    for (const id of ['bp-privileged','df-privileged']) if (wizField(id)) wizField(id).checked=false;
+    wizField('deploy-type').value='git';
+    pendingWizardServer = d?.server || '';
+    wizardPortEdited = !!d;
+    wizField('app-server').innerHTML = '';
+    if (d) {
+        for (const id of draftFields) if (wizField(id) && typeof d.fields[id]==='string') wizField(id).value=d.fields[id];
+        if (Array.isArray(d.env) && d.env.length) {
+            wizField('env-vars-container').replaceChildren();
+            for (const key of d.env) {
+                addWizEnvVarRow();
+                const row = wizField('env-vars-container').lastElementChild;
+                row.querySelector('.wiz-env-key').value=key;
+                row.querySelector('.wiz-env-value').placeholder='Dəyəri yenidən daxil edin';
+                row.querySelector('.wiz-env-value').dataset.restored='1';
+            }
+        }
+        wizSelectedSource = wizField('deploy-type').value==='image' ? 'docker' : 'github';
+    }
+    selectBuildOption(d?.build==='dockerfile'?'dockerfile':'buildpack');
+    toggleDeployTypeFields('wiz');
+    wizField('branch-group').style.display = 'block';
+    initWizardSettingsV2();
+    // Birbaşa kompakt Sazlamalar ekranını aç (üst GitHub / Docker tabları ilə)
+    syncWizardSourceTabs(wizField('deploy-type')?.value === 'image' ? 'image' : 'git');
+    goToStep(4);
+    wizardActive = true;
+}
+
+function syncWizardSourceTabs(deployType) {
+    const isImg = deployType === 'image';
+    wizSelectedSource = isImg ? 'docker' : 'github';
+    const sel = wizField('deploy-type');
+    if (sel && sel.value !== deployType) sel.value = deployType;
+    if (typeof toggleDeployTypeFields === 'function') toggleDeployTypeFields('wiz');
+    document.querySelectorAll('.uw-source-tab').forEach((btn) => {
+        const on = btn.dataset.uwSource === deployType;
+        btn.classList.toggle('active', on);
+        btn.setAttribute('aria-selected', String(on));
+    });
+}
+
+function initWizardSettingsV2() {
+    const form = document.getElementById('wizard-config-form');
+    if (!form) return;
+    if (form.dataset.uwSv2 === '1') {
+        const collapsed = localStorage.getItem('md.sv_nav_collapsed') === '1';
+        form.querySelector('.uw-sv2')?.classList.toggle('is-nav-collapsed', collapsed);
+        form.querySelector('.uw-nav button[data-uw-tab="general"]')?.click();
+        syncWizardSourceTabs(wizField('deploy-type')?.value === 'image' ? 'image' : 'git');
+        return;
+    }
+    const sections = [...form.querySelectorAll(':scope > .accordion-section')];
+    if (sections.length < 4) return;
+    form.dataset.uwSv2 = '1';
+
+    // Üst GitHub / Docker tab zolağı (step-1 seçimi əvəzinə birbaşa buradan keçid!)
+    const topBar = form.querySelector('.wizard-actions-top');
+    if (topBar) {
+        const oldBack = topBar.querySelector('button:first-child');
+        if (oldBack) oldBack.remove();
+        const tabs = document.createElement('div');
+        tabs.className = 'uw-source-tabs';
+        tabs.setAttribute('role', 'tablist');
+        tabs.setAttribute('aria-label', 'Layihə mənbə növü');
+        const gitBtn = document.createElement('button');
+        gitBtn.type = 'button';
+        gitBtn.className = 'uw-source-tab active';
+        gitBtn.setAttribute('role', 'tab');
+        gitBtn.dataset.uwSource = 'git';
+        gitBtn.innerHTML = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><line x1="6" y1="3" x2="6" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/></svg><span>GitHub</span>';
+        gitBtn.onclick = () => {
+            syncWizardSourceTabs('git');
+            saveWizardDraft();
+        };
+        const imgBtn = document.createElement('button');
+        imgBtn.type = 'button';
+        imgBtn.className = 'uw-source-tab';
+        imgBtn.setAttribute('role', 'tab');
+        imgBtn.dataset.uwSource = 'image';
+        imgBtn.innerHTML = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/><path d="m3.3 7 8.7 5 8.7-5"/><path d="M12 22V12"/></svg><span>Docker</span>';
+        imgBtn.onclick = () => {
+            syncWizardSourceTabs('image');
+            saveWizardDraft();
+        };
+        tabs.append(gitBtn, imgBtn);
+        topBar.prepend(tabs);
+    }
+
+    // Mənbə select dəyişəndə də üst tablarla sinxron qalsın
+    wizField('deploy-type')?.addEventListener('change', (e) => {
+        syncWizardSourceTabs(e.target.value === 'image' ? 'image' : 'git');
+    });
+
+    const layout = document.createElement('div');
+    layout.className = 'uw-sv2';
+    const nav = document.createElement('nav');
+    nav.className = 'uw-nav';
+    const content = document.createElement('div');
+    content.className = 'uw-content';
+
+    const toggleBtn = document.createElement('button');
+    toggleBtn.type = 'button';
+    toggleBtn.className = 'uw-nav-toggle';
+    const applyCollapse = (collapsed) => {
+        layout.classList.toggle('is-nav-collapsed', collapsed);
+        toggleBtn.setAttribute('aria-expanded', String(!collapsed));
+        toggleBtn.title = collapsed ? 'Menyunu aç' : 'Menyunu yığ';
+        toggleBtn.setAttribute('aria-label', toggleBtn.title);
+        toggleBtn.innerHTML = collapsed
+            ? '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="9" y1="3" x2="9" y2="21"/><polyline points="13 9 16 12 13 15"/></svg>'
+            : '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="9" y1="3" x2="9" y2="21"/><polyline points="15 9 12 12 15 15"/></svg><span>Yığ</span>';
+    };
+    toggleBtn.onclick = () => {
+        const next = !layout.classList.contains('is-nav-collapsed');
+        try { localStorage.setItem('md.sv_nav_collapsed', next ? '1' : '0'); } catch (_) {}
+        applyCollapse(next);
+    };
+    nav.append(toggleBtn);
+    nav.addEventListener('dblclick', (e) => { if (e.target === nav) toggleBtn.click(); });
+
+    const meta = [
+        { key: 'general', label: 'Ümumi', icon: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/></svg>' },
+        { key: 'source', label: 'Mənbə', icon: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><line x1="6" y1="3" x2="6" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/></svg>' },
+        { key: 'env', label: 'ENV', icon: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="7.5" cy="15.5" r="4.5"/><path d="m21 2-9.6 9.6"/><path d="m15.5 7.5 3 3L22 7l-3-3"/></svg>' },
+        { key: 'resources', label: 'Resurslar', icon: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M9 1v3M15 1v3M9 20v3M15 20v3M20 9h3M20 14h3M1 9h3M1 14h3"/></svg>' },
+    ];
+
+    const activate = (idx) => {
+        sections.forEach((sec, j) => {
+            const on = j === idx;
+            sec.classList.toggle('uw-active', on);
+            sec.style.setProperty('display', on ? 'block' : 'none', 'important');
+            const inner = sec.querySelector('.accordion-content');
+            if (inner) inner.style.setProperty('display', on ? 'flex' : 'none', 'important');
+            const btn = nav.querySelectorAll('button[data-uw-tab]')[j];
+            if (btn) btn.setAttribute('aria-pressed', String(on));
+        });
+        if (idx === 1 && typeof loadWizGithubRepos === 'function') {
+            loadWizGithubRepos();
+        }
+    };
+
+    sections.forEach((sec, idx) => {
+        const info = meta[idx] || { key: 'tab-' + idx, label: 'Bölmə ' + (idx + 1), icon: '' };
+        sec.classList.add('uw-panel');
+        const body = sec.querySelector('.accordion-content') || sec;
+        const h4 = document.createElement('h4');
+        h4.className = 'uw-panel-title';
+        h4.textContent = info.label;
+        body.prepend(h4);
+
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.dataset.uwTab = info.key;
+        btn.title = info.label;
+        btn.setAttribute('aria-label', info.label);
+        btn.innerHTML = info.icon + '<span></span>';
+        btn.querySelector('span').textContent = info.label;
+        btn.onclick = () => activate(idx);
+        nav.append(btn);
+        content.append(sec);
+    });
+
+    layout.append(nav, content);
+    form.append(layout);
+    applyCollapse(localStorage.getItem('md.sv_nav_collapsed') === '1');
+    activate(0);
+    syncWizardSourceTabs(wizField('deploy-type')?.value === 'image' ? 'image' : 'git');
+}
+async function showCreateServiceTab() {
+    if (!document.getElementById('create-service-modal')) await ensureModalsLoaded();
+    wizardActive = false;
     wizSelectedSource = '';
     wizSelectedRepo = null;
     wizSelectedBuildOption = 'buildpack';
@@ -52,15 +312,8 @@ function showCreateServiceTab() {
         resetWizEnvVarsContainer();
     }
 
-    const tunnelModeEl = document.getElementById('wiz-tunnel-mode');
-    if (tunnelModeEl) {
-        tunnelModeEl.value = 'none';
-        toggleWizardTunnelMode();
-    }
 
-    loadWizServers();
-    loadWizGithubRepos();
-    goToStep(1);
+    setupWizardDraft();
     showModal('create-service-modal');
 }
 
@@ -85,6 +338,7 @@ function goToStep(step) {
         loadWizGithubRepos();
     }
 
+    if (step >= 3) saveWizardDraft();
     if (document.body.classList.contains('debug-mode')) {
         setTimeout(updateDebugDimensions, 100);
     }
@@ -92,6 +346,8 @@ function goToStep(step) {
 
 function selectSource(source) {
     wizSelectedSource = source;
+    wizField('deploy-type').value = source === 'docker' ? 'image' : 'git';
+    toggleDeployTypeFields('wiz');
     if (source === 'github') {
         goToStep(2);
         loadGithubRepos(); // Auto-load repos using token
@@ -107,13 +363,13 @@ function selectSource(source) {
         // For simplicity, we can let user enter name and then we will customize configuration.
         // Let's go to Step 4 directly.
         resetWizEnvVarsContainer();
-        loadWizServers();
         goToStep(4);
     }
 }
 
 function selectBuildOption(option) {
     wizSelectedBuildOption = option;
+    saveWizardDraft();
     const bpCard = document.getElementById('buildpack-card');
     const dfCard = document.getElementById('dockerfile-card');
     const bpContainer = document.getElementById('wiz-bp-container');
@@ -192,6 +448,7 @@ function importManualRepo() {
         return;
     }
 
+    wizField('app-repo').value = url;
     // Parse owner/repo name
     let name = url.replace('https://github.com/', '').replace('.git', '');
     wizSelectedRepo = { full_name: name, private: false, manualUrl: url };
@@ -210,6 +467,7 @@ function importManualRepo() {
 async function selectRepo(repoFullName, isPrivate) {
     wizSelectedRepo = { full_name: repoFullName, private: isPrivate };
 
+    wizField('app-repo').value = 'https://github.com/' + repoFullName + '.git';
     // Pre-fill app name
     const appName = repoFullName.split('/').pop();
     document.getElementById('wiz-app-name').value = appName;
@@ -265,14 +523,15 @@ async function loadWizServers() {
 
         const optionsHtml = servers.map(s => `<option value="${s.id}">${s.name} (${s.ip})</option>`).join('');
         if (serverSelect) {
+            const selected = pendingWizardServer || serverSelect.value;
             serverSelect.innerHTML = optionsHtml;
+            if (selected) serverSelect.value = selected;
+            if (serverSelect.value) pendingWizardServer = '';
             updateServerStatsAdvisor('wiz-app-server', 'wiz-server-advisor', 'wiz-app-memory', 'wiz-app-cpu');
-            loadWizServerTunnels(serverSelect.value);
             checkServerPortAvailability(serverSelect.value);
 
             serverSelect.onchange = () => {
                 updateServerStatsAdvisor('wiz-app-server', 'wiz-server-advisor', 'wiz-app-memory', 'wiz-app-cpu');
-                loadWizServerTunnels(serverSelect.value);
                 checkServerPortAvailability(serverSelect.value);
             };
 
@@ -303,7 +562,7 @@ async function checkServerPortAvailability(serverId) {
         const currentPort = parseInt(portInput?.value) || 8080;
         const isOccupied = wizOccupiedPorts.some(p => p.port === currentPort);
         
-        if (portInput && (currentPort === 8080 || isOccupied)) {
+        if (!wizardPortEdited && portInput && (currentPort === 8080 || isOccupied)) {
             if (data.suggested_port) {
                 portInput.value = data.suggested_port;
             }
@@ -342,7 +601,7 @@ function validateWizPort() {
             submitBtn.title = 'Port toqquşması var. Boş bir port seçin.';
         }
     } else {
-        warningEl.innerHTML = `<span style="color: #00e676; font-size: 0.78rem;">✅ Port ${portVal} serverdə boşdur və təhlükəsizdir.</span>`;
+        warningEl.innerHTML = `<span style="color: #22c55e; font-size: 11px; display: inline-flex; align-items: center; gap: 4px; white-space: nowrap;"><span style="width:6px;height:6px;border-radius:50%;background:#22c55e;display:inline-block;"></span>Port ${portVal} boşdur</span>`;
         if (submitBtn) {
             submitBtn.disabled = false;
             submitBtn.title = '';
@@ -350,51 +609,6 @@ function validateWizPort() {
     }
 }
 
-function toggleWizardTunnelMode() {
-    const mode = document.getElementById('wiz-tunnel-mode')?.value || 'none';
-    const existingGroup = document.getElementById('wiz-existing-tunnel-group');
-    const newGroup = document.getElementById('wiz-new-tunnel-group');
-    if (existingGroup) existingGroup.style.display = mode === 'shared' ? 'block' : 'none';
-    if (newGroup) newGroup.style.display = mode === 'dedicated' ? 'block' : 'none';
-    
-    if (mode === 'shared') {
-        const serverId = document.getElementById('wiz-app-server')?.value;
-        if (serverId) {
-            loadWizServerTunnels(serverId);
-        }
-    }
-}
-window.toggleWizardTunnelMode = toggleWizardTunnelMode;
-
-async function loadWizServerTunnels(serverId) {
-    const tunnelSelect = document.getElementById('wiz-selected-tunnel');
-    if (!tunnelSelect) return;
-    if (!serverId) {
-        tunnelSelect.innerHTML = '<option value="">Əvvəlcə server seçin</option>';
-        return;
-    }
-    try {
-        const res = await fetch(`/api/tunnels/server/${serverId}`);
-        if (res.ok) {
-            const tunnels = await res.json();
-            if (!tunnels || tunnels.length === 0) {
-                tunnelSelect.innerHTML = '<option value="">Bu serverdə tünel tapılmadı (Yeni yaradın)</option>';
-            } else {
-                tunnelSelect.innerHTML = tunnels.map(t => {
-                    const routeCount = t.routes ? t.routes.length : 0;
-                    const typeLabel = t.tunnel_type === 'shared' ? 'Ortaq' : 'Dedicated';
-                    return `<option value="${t.id}">${t.name} (${typeLabel} - ${routeCount} marşrut)</option>`;
-                }).join('');
-            }
-        } else {
-            tunnelSelect.innerHTML = '<option value="">Tünellər yüklənə bilmədi</option>';
-        }
-    } catch (e) {
-        console.error("loadWizServerTunnels error:", e);
-        tunnelSelect.innerHTML = '<option value="">Xəta baş verdi</option>';
-    }
-}
-window.loadWizServerTunnels = loadWizServerTunnels;
 
 let wizGithubReposCache = [];
 
@@ -407,7 +621,7 @@ async function loadWizGithubRepos(forceRefresh = false) {
         return;
     }
 
-    repoSelect.innerHTML = '<option value="">🐱 GitHub Repozitoriyaları yüklənir...</option>';
+    repoSelect.innerHTML = '<option value="">GitHub repozitoriyaları yüklənir...</option>';
 
     try {
         let token = typeof githubToken !== 'undefined' ? githubToken : '';
@@ -415,13 +629,15 @@ async function loadWizGithubRepos(forceRefresh = false) {
             const tokenRes = await fetch('/api/settings/github-token');
             if (tokenRes.ok) {
                 const tokenData = await tokenRes.json();
-                token = tokenData.token || '';
-                if (typeof githubToken !== 'undefined') githubToken = token;
+                if (tokenData.configured) {
+                    repoSelect.innerHTML = `<option value="">Token serverdə qorunur (${tokenData.masked_token || '***'}). Aşağıda URL daxil edin.</option>`;
+                    return;
+                }
             }
         }
 
         if (!token) {
-            repoSelect.innerHTML = '<option value="">⚠️ GitHub Token tapılmadı (Açarlar və Tokenlər bölməsindən əlavə edin)</option>';
+            repoSelect.innerHTML = '<option value="">GitHub Token tapılmadı (Açarlar və Tokenlər bölməsindən əlavə edin)</option>';
             return;
         }
 
@@ -494,20 +710,104 @@ function goBackFromConfig() {
 // Wizard ENV Builder helper functions
 function addWizEnvVarRow(key = '', val = '') {
     const container = document.getElementById('wiz-env-vars-container');
+    if (!container) return;
     const row = document.createElement('div');
     row.className = 'wiz-env-var-row';
-    row.style.display = 'flex';
-    row.style.gap = '0.5rem';
-    row.style.marginBottom = '0.4rem';
-    row.style.alignItems = 'center';
 
-    row.innerHTML = `
-        <input type="text" placeholder="Açar (Key)" class="wiz-env-key" value="${key}" style="flex: 1; padding: 0.5rem 0.8rem; font-size: 0.82rem; border-radius: 6px; background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.08);">
-        <input type="text" placeholder="Dəyər (Value)" class="wiz-env-value" value="${val}" style="flex: 2; padding: 0.5rem 0.8rem; font-size: 0.82rem; border-radius: 6px; background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.08);">
-        <button type="button" onclick="this.parentElement.remove()" title="Sil" style="background: rgba(255, 23, 68, 0.08); border: 1px solid rgba(255, 23, 68, 0.2); color: #ff1744; border-radius: 6px; width: 28px; height: 28px; display: inline-flex; align-items: center; justify-content: center; cursor: pointer; transition: all 0.2s;" onmouseover="this.style.background='rgba(255, 23, 68, 0.2)'" onmouseout="this.style.background='rgba(255, 23, 68, 0.08)'">
-            <svg style="width: 13px; height: 13px; stroke: currentColor; fill: none; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round;" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
-        </button>
-    `;
+    const keyInput = document.createElement('input');
+    keyInput.type = 'text';
+    keyInput.className = 'wiz-env-key';
+    keyInput.placeholder = 'Açar (Key)';
+    keyInput.value = key;
+    keyInput.spellcheck = false;
+
+    const valInput = document.createElement('input');
+    valInput.type = 'password';
+    valInput.className = 'wiz-env-value';
+    valInput.placeholder = 'Dəyər (Value)';
+    valInput.autocomplete = 'new-password';
+    valInput.value = val;
+
+    const eyeSvg = '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>';
+    const eyeOffSvg = '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"/><path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/><path d="M6.61 6.61A13.526 13.526 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/><line x1="2" y1="2" x2="22" y2="22"/></svg>';
+    const copySvg = '<svg viewBox="0 0 24 24" width="12.5" height="12.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
+    const checkSvg = '<svg viewBox="0 0 24 24" width="12.5" height="12.5" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>';
+
+    const makeCopyField = (input, label) => {
+        const wrap = document.createElement('div');
+        wrap.className = 'uc-env-field';
+        const copyBtn = document.createElement('button');
+        copyBtn.type = 'button';
+        copyBtn.className = 'uc-env-copy-btn';
+        copyBtn.title = label;
+        copyBtn.setAttribute('aria-label', label);
+        copyBtn.innerHTML = copySvg;
+        let resetTimer;
+        copyBtn.onclick = async (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            const text = input.value;
+            if (!text) return;
+            let ok = false;
+            try {
+                if (navigator.clipboard && window.isSecureContext) {
+                    await navigator.clipboard.writeText(text);
+                    ok = true;
+                }
+            } catch (_) {}
+            if (!ok) {
+                try {
+                    const ta = document.createElement('textarea');
+                    ta.value = text;
+                    ta.setAttribute('readonly', '');
+                    ta.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0';
+                    document.body.appendChild(ta);
+                    ta.select();
+                    ok = document.execCommand('copy');
+                    ta.remove();
+                } catch (_) {}
+            }
+            if (ok) {
+                copyBtn.innerHTML = checkSvg;
+                copyBtn.classList.add('is-copied');
+                clearTimeout(resetTimer);
+                resetTimer = setTimeout(() => {
+                    copyBtn.innerHTML = copySvg;
+                    copyBtn.classList.remove('is-copied');
+                }, 1400);
+            }
+        };
+        wrap.append(input, copyBtn);
+        return wrap;
+    };
+
+    const keyWrap = makeCopyField(keyInput, 'Açarı kopyala');
+    keyWrap.classList.add('is-key');
+    const valWrap = makeCopyField(valInput, 'Dəyəri kopyala');
+    valWrap.classList.add('is-val');
+
+    const eyeBtn = document.createElement('button');
+    eyeBtn.type = 'button';
+    eyeBtn.className = 'uc-env-icon-btn';
+    eyeBtn.title = 'Göstər / gizlət';
+    eyeBtn.setAttribute('aria-label', 'ENV · Göstər / gizlət');
+    eyeBtn.innerHTML = eyeSvg;
+    eyeBtn.onclick = () => {
+        const show = valInput.type === 'password';
+        valInput.type = show ? 'text' : 'password';
+        eyeBtn.innerHTML = show ? eyeOffSvg : eyeSvg;
+        eyeBtn.setAttribute('aria-pressed', String(show));
+    };
+
+    const delBtn = document.createElement('button');
+    delBtn.type = 'button';
+    delBtn.className = 'uc-env-icon-btn is-del';
+    delBtn.title = 'Sil';
+    delBtn.setAttribute('aria-label', 'ENV sətirini sil');
+    delBtn.innerHTML = '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>';
+    delBtn.onclick = () => { row.remove(); saveWizardDraft(); };
+
+    row.append(keyWrap, valWrap, eyeBtn, delBtn);
     container.appendChild(row);
 }
 
@@ -532,6 +832,7 @@ async function handleWizardDeploy(event) {
     }
 
     try {
+        if (typeof saveWizardDraft === 'function') saveWizardDraft();
         const appNameInput = document.getElementById('wiz-app-name');
         const appPortInput = document.getElementById('wiz-app-port');
         const appServerSelect = document.getElementById('wiz-app-server');
@@ -580,12 +881,7 @@ async function handleWizardDeploy(event) {
             } else if (typeof wizSelectedRepo !== 'undefined' && wizSelectedRepo && wizSelectedRepo.manualUrl) {
                 repoUrl = wizSelectedRepo.manualUrl;
             } else if (typeof wizSelectedRepo !== 'undefined' && wizSelectedRepo && wizSelectedRepo.full_name && !wizSelectedRepo.isDocker) {
-                const token = typeof githubToken !== 'undefined' ? githubToken : '';
-                if (wizSelectedRepo.private && token) {
-                    repoUrl = `https://${token}@github.com/${wizSelectedRepo.full_name}.git`;
-                } else {
-                    repoUrl = `https://github.com/${wizSelectedRepo.full_name}.git`;
-                }
+                repoUrl = `https://github.com/${wizSelectedRepo.full_name}.git`;
             }
 
             if (!branch) {
@@ -611,7 +907,7 @@ async function handleWizardDeploy(event) {
                 if (registryImageInput) registryImageInput.focus();
                 return;
             }
-            repoUrl = registryImage;
+            repoUrl = ""; // Tagged images belong only in registry_image.
             branch = "latest";
         }
 
@@ -623,7 +919,12 @@ async function handleWizardDeploy(event) {
             const k = keys[i].value.trim();
             const v = values[i].value.trim();
             if (k) {
-                envVarsList.push(`${k}=${v}`);
+                if (values[i].dataset?.restored && !v) {
+                alert('Bərpa olunan ENV dəyərini daxil edin və ya həmin sətri silin.');
+                values[i].focus();
+                return;
+            }
+            envVarsList.push(`${k}=${v}`);
             }
         }
         const envVarsString = envVarsList.join('\n');
@@ -688,7 +989,7 @@ async function handleWizardDeploy(event) {
             memory_limit: memoryLimit || null,
             cpu_limit: cpuLimit ? parseFloat(cpuLimit) : null,
             deploy_type: deployType,
-            registry_image: registryImage || null,
+            registry_image: deployType === 'image' ? registryImage : null,
         };
 
         const submitBtn = document.getElementById('btn-wiz-submit-deploy');
@@ -705,61 +1006,9 @@ async function handleWizardDeploy(event) {
 
         if (res.ok) {
             const app = await res.json();
+            if (app?.id) clearWizardDraft();
             addActivityLog(`Yeni tətbiq yaradıldı (Wizard): '${payload.name}' (Port: ${payload.port})`, 'app');
 
-            // Tunnel integration (Shared or Dedicated)
-            const tunnelMode = document.getElementById('wiz-tunnel-mode')?.value || 'none';
-            if (tunnelMode === 'shared') {
-                const selectedTunnelId = document.getElementById('wiz-selected-tunnel')?.value;
-                if (selectedTunnelId) {
-                    try {
-                        await fetch(`/api/tunnels/${selectedTunnelId}/attach`, {
-                            method: 'POST',
-                            headers: { 'Content-Type': 'application/json' },
-                            body: JSON.stringify({
-                                app_id: app.id,
-                                target_port: payload.port,
-                                route_path: '/'
-                            })
-                        });
-                        // Trigger remote VM sync in background
-                        fetch(`/api/tunnels/${selectedTunnelId}/sync-remote`, { method: 'POST' }).catch(() => {});
-                        addActivityLog(`Tətbiq ortaq tünelə bağlandı: '${app.name}'`, 'tunnel');
-                    } catch (tErr) {
-                        console.error("Tünel bağlama xətası:", tErr);
-                    }
-                }
-            } else if (tunnelMode === 'dedicated') {
-                let tName = document.getElementById('wiz-new-tunnel-name')?.value?.trim();
-                if (!tName) tName = `${app.name}-tunnel`;
-                try {
-                    const createTunRes = await fetch(`/api/tunnels/server/${serverId}`, {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({
-                            name: tName,
-                            tunnel_type: 'dedicated'
-                        })
-                    });
-                    if (createTunRes.ok) {
-                        const newTun = await createTunRes.json();
-                        await fetch(`/api/tunnels/${newTun.id}/attach`, {
-                            method: 'POST',
-                            headers: { 'Content-Type': 'application/json' },
-                            body: JSON.stringify({
-                                app_id: app.id,
-                                target_port: payload.port,
-                                route_path: '/'
-                            })
-                        });
-                        // Trigger remote VM sync in background
-                        fetch(`/api/tunnels/${newTun.id}/sync-remote`, { method: 'POST' }).catch(() => {});
-                        addActivityLog(`Yeni dedicated tünel yaradıldı və qoşuldu: '${tName}'`, 'tunnel');
-                    }
-                } catch (tErr) {
-                    console.error("Dedicated tünel yaratma xətası:", tErr);
-                }
-            }
 
             closeModal('create-service-modal');
             await loadApplications();
@@ -769,7 +1018,8 @@ async function handleWizardDeploy(event) {
             }
             // Trigger deployment immediately!
             if (app && app.id) {
-                deployApp(app.id);
+                await openAppDetails(app.id);
+                if (currentAppDetailsId === app.id) deployApp(app.id);
             }
         } else {
             const errText = await res.text();

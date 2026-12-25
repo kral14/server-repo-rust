@@ -210,3 +210,13 @@ async fn test_application_deletion_cascades_deployments() {
 
     assert_eq!(remaining_deps.0, 0, "Tətbiq silindikdə onun bütün köhnə deploymentləri avtomatik silinməlidir");
 }
+
+#[tokio::test]
+async fn test_system_get_docs_async_non_blocking() {
+    use masterdeploy_rust::system::get_docs;
+    use axum::response::IntoResponse;
+
+    // get_docs runs asynchronously with reqwest and fallback, returning a valid response without blocking.
+    let resp = get_docs().await.into_response();
+    assert_eq!(resp.status(), axum::http::StatusCode::OK);
+}

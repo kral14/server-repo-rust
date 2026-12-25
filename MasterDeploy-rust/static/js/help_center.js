@@ -1,11 +1,12 @@
 async function openHelpCenter() {
+    if (!await ensureModalsLoaded()) return;
     showModal('help-modal');
-    switchHelpTab('help-changelog');
+    switchHelpTab('help-guide');
 
     const clog = document.getElementById('help-changelog');
     clog.innerHTML = 'Yüklənir...';
     if (systemVersions.length === 0) systemVersions = await fetchChangelog();
-    clog.innerHTML = systemVersions.map(v => `<div style="margin-bottom: 20px;">
+    clog.innerHTML = (Array.isArray(systemVersions) ? systemVersions : []).map(v => `<div style="margin-bottom: 20px;">
         <div style="display: flex; align-items: center; gap: 10px; margin-bottom: 10px; flex-wrap: wrap;">
             <h3 style="margin: 0; color: var(--primary-color);">${v.version}</h3>
             ${v.date ? `<span style="font-size: 0.75rem; color: var(--text-secondary); background: rgba(255,255,255,0.05); padding: 2px 8px; border-radius: 4px; border: 1px solid rgba(255,255,255,0.08);">📅 ${v.date}</span>` : ''}
@@ -37,9 +38,12 @@ function switchHelpTab(tabId) {
 }
 
 document.addEventListener('DOMContentLoaded', () => {
-    initSystemUpdates();
-    // Hər 5 dəqiqədən bir versiya yoxla
-    setInterval(initSystemUpdates, 5 * 60 * 1000);
+    // Hər 5 dəqiqədən bir autentifikasiya olunmuş sessiyada versiya yoxla
+    setInterval(() => {
+        if (mdCanPoll() && typeof initSystemUpdates === 'function') {
+            initSystemUpdates();
+        }
+    }, 5 * 60 * 1000);
 });
 
 // Pulse animasiyası badge üçün
@@ -55,15 +59,20 @@ document.head.appendChild(_badgeStyle);
 // Deployments Polling Timer for Overview Tab
 let overviewDeploymentsInterval = null;
 
+let deploymentListSeq = 0;
 async function loadAppDeployments(appId) {
+    if (appId !== currentAppDetailsId) return;
+    const seq = ++deploymentListSeq;
+    const stale = () => seq !== deploymentListSeq || appId !== currentAppDetailsId;
     if (!appId) return;
     const container = document.getElementById('overview-deployments-list');
     if (!container) return;
 
     try {
-        const res = await fetch(`/api/deployments/${appId}`);
+        const res = await fetch(`/api/deployments/${appId}?limit=20&offset=0`);
         if (!res.ok) throw new Error("Failed to fetch deployments");
         const deployments = await res.json();
+        if (stale()) return;
 
         if (deployments.length === 0) {
             container.innerHTML = `<div class="no-data">Hələ heç bir deployment yoxdur.</div>`;
@@ -73,14 +82,21 @@ async function loadAppDeployments(appId) {
         const statusColors = {
             'success': '#00e676',
             'failed': '#ff1744',
-            'deploying': '#00d2ff',
+            'deploying': '#38bdf8',
             'building': '#00d2ff',
+            'queued': '#f59e0b',
             'cancelled': '#ff9800',
             'pending': '#9aa0a6',
             'stopped': '#757575'
         };
 
-        container.innerHTML = deployments.map(d => {
+        const statusIcons = {
+            'queued': '⏳ ',
+            'building': '🔨 ',
+            'deploying': '🚀 '
+        };
+
+        const markup = deployments.map(d => {
             const color = statusColors[d.status] || '#9aa0a6';
             let date = d.created_at;
             try {
@@ -90,10 +106,10 @@ async function loadAppDeployments(appId) {
                 console.error(e);
             }
 
-            // Show Cancel button if building or deploying
-            const showCancel = d.status === 'building' || d.status === 'deploying';
+            // Show Cancel button if queued, building, or deploying
+            const showCancel = d.status === 'queued' || d.status === 'building' || d.status === 'deploying';
             const cancelBtn = showCancel ?
-                `<button class="btn btn-secondary" onclick="cancelDeploymentFromOverview('${d.id}', '${appId}')" style="padding: 0.3rem 0.6rem; font-size: 0.75rem; color: #ff9100; border-color: rgba(255,145,0,0.3); background: rgba(255,145,0,0.05);">🛑 Ləğv Et</button>` : '';
+                `<button class="btn btn-secondary" onclick="cancelDeploymentFromOverview('${d.id}', '${appId}')" style="padding: 0.3rem 0.6rem; font-size: 0.75rem; color: #ff9100; border-color: rgba(255,145,0,0.3); background: rgba(255,145,0,0.05);">🛑 <span data-i18n="ui.13">Ləğv Et</span></button>` : '';
 
             return `
                 <div style="display: flex; justify-content: space-between; align-items: center; background: rgba(255,255,255,0.02); border: 1px solid var(--card-border); padding: 0.8rem 1rem; border-radius: 8px; gap: 1rem; flex-wrap: wrap;">
@@ -101,19 +117,27 @@ async function loadAppDeployments(appId) {
                         <span style="font-family: monospace; font-size: 0.8rem; background: rgba(255,255,255,0.05); padding: 0.2rem 0.5rem; border-radius: 4px; color: #94a3b8;">#${d.id.substring(0, 8)}</span>
                         <span style="font-size: 0.75rem; color: var(--text-secondary);">${date}</span>
                         <span style="font-size: 0.75rem; font-weight: 600; text-transform: uppercase; color: ${color}; background: ${color}15; border: 1px solid ${color}40; padding: 0.15rem 0.5rem; border-radius: 4px; display: inline-flex; align-items: center; gap: 0.3rem;">
-                            ${d.status === 'building' || d.status === 'deploying' ? '🔄 ' : ''}${d.status}
+                            ${statusIcons[d.status] || ''}<span data-i18n="state.${d.status}">${window.mdI18n ? window.mdI18n.t('state.' + d.status) : d.status}</span>
                         </span>
                     </div>
                     <div style="display: flex; gap: 0.5rem; align-items: center;">
                         ${cancelBtn}
-                        <button class="btn btn-secondary" onclick="viewDeploymentLogs('${appId}', '${d.id}')" style="padding: 0.3rem 0.6rem; font-size: 0.75rem;">📋 Loqlar</button>
+                        <button class="btn btn-secondary" onclick="viewDeploymentLogs('${appId}', '${d.id}')" style="padding: 0.3rem 0.6rem; font-size: 0.75rem;">📋 <span data-i18n="ui.26">Loqlar</span></button>
                     </div>
                 </div>
             `;
         }).join('');
+        // Keep the live controls when the server returns the same rows.
+        if (!container.firstElementChild || container._mdRows !== markup ||
+            container.firstElementChild !== container._mdFirstRow) {
+            container.innerHTML = markup;
+            container._mdRows = markup;
+            container._mdFirstRow = container.firstElementChild;
+        }
 
-        // Set up periodic polling for overview deployments if tab is active and there's a building deploy
-        const hasActiveDeploy = deployments.some(d => d.status === 'building' || d.status === 'deploying');
+
+        // Set up periodic polling for overview deployments if tab is active and there's a queued/building/deploying deploy
+        const hasActiveDeploy = deployments.some(d => d.status === 'queued' || d.status === 'building' || d.status === 'deploying');
         if (hasActiveDeploy) {
             startOverviewDeploymentsPolling(appId);
         } else {
@@ -121,6 +145,7 @@ async function loadAppDeployments(appId) {
         }
 
     } catch (e) {
+        if (stale()) return;
         console.error("Failed to load deployments for overview", e);
         container.innerHTML = `<div class="no-data" style="color: var(--danger-color);">Tarixçə yüklənərkən xəta baş verdi.</div>`;
     }
@@ -169,10 +194,13 @@ async function cancelDeploymentFromOverview(deployId, appId) {
 
 function startOverviewDeploymentsPolling(appId) {
     if (overviewDeploymentsInterval) return;
-    overviewDeploymentsInterval = setInterval(() => {
+    let fetching=false;
+    overviewDeploymentsInterval = setInterval(async () => {
+        if(fetching || !mdViewVisible('subtab-overview'))return;
         const overviewTab = document.getElementById('subtab-overview');
         if (overviewTab && overviewTab.style.display === 'block' && currentAppDetailsId === appId) {
-            loadAppDeployments(appId);
+            fetching=true;
+            try{await loadAppDeployments(appId);}finally{fetching=false;}
         } else {
             stopOverviewDeploymentsPolling();
         }
@@ -180,6 +208,7 @@ function startOverviewDeploymentsPolling(appId) {
 }
 
 function stopOverviewDeploymentsPolling() {
+    deploymentListSeq++;
     if (overviewDeploymentsInterval) {
         clearInterval(overviewDeploymentsInterval);
         overviewDeploymentsInterval = null;

@@ -154,32 +154,51 @@ async fn test_auto_deploy_interval_eligibility_logic() {
 }
 
 #[tokio::test]
-async fn test_tunnel_watchdog_per_app_exclusion_flag() {
+async fn test_git_watcher_token_masking_in_logs_and_error_output() {
+    use masterdeploy_rust::utils::{mask_git_credentials, add_activity_log_pro};
+
     let pool = setup_watcher_test_db().await;
-
-    let app_id = Uuid::new_v4().to_string();
-
     sqlx::query(
-        "INSERT INTO applications (id, name, cloudflare_url) \
-         VALUES (?, 'production-app', 'https://prod.trycloudflare.com')"
-    )
-    .bind(&app_id)
-    .execute(&pool)
-    .await
-    .unwrap();
+        "CREATE TABLE IF NOT EXISTS activity_logs (
+            id TEXT PRIMARY KEY,
+            message TEXT NOT NULL,
+            log_type TEXT NOT NULL,
+            module TEXT,
+            operator_name TEXT,
+            target_id TEXT,
+            ip_address TEXT,
+            created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+        );"
+    ).execute(&pool).await.unwrap();
 
-    // Ayarlarda bu xüsusi app üçün watchdog-u söndürürük
-    sqlx::query("INSERT INTO settings (key, value) VALUES (?, '1')")
-        .bind(format!("tunnel_watchdog_off_{}", app_id))
-        .execute(&pool)
+    let secret_token = "ghp_MockSecretTokenValue987654321";
+    let fake_stderr = format!(
+        "fatal: repository 'https://x-access-token:{}@github.com/company/private-repo.git' not found\nremote: Invalid username or token: {}",
+        secret_token, secret_token
+    );
+
+    // 1. Check direct masking function
+    let masked = mask_git_credentials(&fake_stderr);
+    assert!(!masked.contains(secret_token), "Secret token must never be present in masked text");
+    assert!(masked.contains("https://x-access-token:******@github.com/company/private-repo.git"));
+    assert!(masked.contains("Invalid username or token: ******"));
+
+    // 2. Check activity log storage
+    add_activity_log_pro(
+        &pool,
+        &format!("[Auto-Deploy Xətası] 'test-app' üçün git ls-remote uğursuz oldu: {}", masked.trim()),
+        "error",
+        Some("Auto-Deploy"),
+        Some("system"),
+        Some("test-app-id"),
+        None,
+    ).await;
+
+    let log_msg: String = sqlx::query_scalar("SELECT message FROM activity_logs WHERE target_id = 'test-app-id'")
+        .fetch_one(&pool)
         .await
         .unwrap();
 
-    let is_disabled: Option<String> = sqlx::query_scalar("SELECT value FROM settings WHERE key = ?")
-        .bind(format!("tunnel_watchdog_off_{}", app_id))
-        .fetch_optional(&pool)
-        .await
-        .unwrap();
-
-    assert_eq!(is_disabled.as_deref(), Some("1"), "Tətbiq üçün watchdog söndürülmə bayrağı düzgün oxunmalıdır");
+    assert!(!log_msg.contains(secret_token), "Database activity logs must never contain the secret token");
+    assert!(log_msg.contains("******"), "Database activity logs must contain masked placeholder");
 }

@@ -30,8 +30,9 @@
             </div>
 
             <div class="modal-actions">
-                <button type="button" class="btn btn-secondary" onclick="closeModal('github-modal')">Ləğv Et</button>
-                <button type="button" class="btn btn-primary" onclick="saveGithubToken()">Yadda Saxla</button>
+                <button type="button" class="btn btn-secondary" onclick="closeModal('github-modal')"><span data-i18n="ui.13">Ləğv Et</span></button>
+                <button type="button" id="gh-delete-btn" class="btn btn-secondary" style="display:none;color:#ff6b6b;border-color:rgba(255,85,85,0.4);" onclick="deleteGithubToken()">Tokeni Sil</button>
+                <button type="button" class="btn btn-primary" onclick="saveGithubToken()"><span data-i18n="ui.20">Yadda Saxla</span></button>
             </div>
         </div>
     </div>

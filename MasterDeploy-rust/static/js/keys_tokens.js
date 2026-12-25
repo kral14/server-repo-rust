@@ -78,9 +78,9 @@ document.addEventListener('click', (e) => {
 });
 
 function switchCoolifySubTab(tab) {
-    if (!tab) tab = localStorage.getItem('active_keys_subtab') || 'ssh';
+    if (!tab) tab = sessionStorage.getItem('active_keys_subtab') || 'ssh';
     try {
-        localStorage.setItem('active_keys_subtab', tab);
+        sessionStorage.setItem('active_keys_subtab', tab);
     } catch (e) {}
 
     ['ssh', 'system-key', 'api', 'cloud'].forEach(t => {
@@ -189,10 +189,11 @@ async function loadSshKeys() {
         const container = document.getElementById('coolify-ssh-keys-container');
         if (!container) return;
         if (keys.length === 0) {
-            container.innerHTML = '<div style="padding:1.5rem;text-align:center;color:#64748b;font-size:0.82rem;">Hələ heç bir SSH açarı əlavə edilməyib.</div>';
+            if (container.firstElementChild?.classList.contains('md-empty-keys')) return;
+            container.innerHTML = '<div class="md-empty-keys" style="padding:1.5rem;text-align:center;color:#64748b;font-size:0.82rem;">Hələ heç bir SSH açarı əlavə edilməyib.</div>';
             return;
         }
-        container.innerHTML = keys.map(k => {
+        const markup = keys.map(k => {
             const fp = k.private_key && k.private_key.length > 20 ? k.private_key.substring(0,8) + '...' + k.private_key.slice(-8) : '-';
             const ek = (k.private_key||'').replace(/\\/g,'\\\\').replace(/`/g,'\\`').replace(/\$/g,'\\$');
             const dq = (k.private_key||'').replace(/"/g,'&quot;');
@@ -220,21 +221,13 @@ async function loadSshKeys() {
                 </div>
                 <div class="card-details" style="display:none;flex-direction:column;gap:0.75rem;padding:0.9rem 1.05rem;border-top:1px solid rgba(255,255,255,0.05);background:rgba(0,0,0,0.2);">
                     <div>
-                        <label style="display:block;font-size:0.65rem;font-weight:700;color:#64748b;text-transform:uppercase;letter-spacing:0.06em;margin-bottom:0.35rem;">SSH Private Key</label>
-                        <div style="position:relative;display:flex;align-items:center;">
-                            <span class="kt-key-span" data-full="${dq}" style="flex:1;font-family:monospace;font-size:0.7rem;padding:0.45rem 2.6rem 0.45rem 0.6rem;border-radius:6px;border:1px solid rgba(255,255,255,0.05);background:rgba(0,0,0,0.3);color:#94a3b8;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
-                                ••••••••••••••••••••••••••••••••••••••••••••
-                            </span>
-                            <button onclick="event.stopPropagation();ktToggleKey(this)" data-masked="true" style="position:absolute;right:6px;background:transparent;border:none;color:var(--accent-color);cursor:pointer;font-size:0.7rem;font-weight:600;padding:0 3px;">Göstər</button>
+                        <div style="font-family:monospace;font-size:0.72rem;color:#38bdf8;padding:0.5rem 0.75rem;background:rgba(56,189,248,0.08);border-radius:6px;border:1px solid rgba(56,189,248,0.2);display:flex;align-items:center;gap:0.4rem;">
+                            <span>🔒</span> <span>Şəxsi açar (Private Key) server daxilində təhlükəsiz qorunur və API-yə ötürülmür.</span>
                         </div>
                     </div>
-                    <div style="font-family:monospace;font-size:0.66rem;color:#64748b;">Fingerprint: ${fp}</div>
+                    <div style="font-family:monospace;font-size:0.66rem;color:#64748b;">ID: ${k.id}</div>
                     <div style="display:flex;justify-content:space-between;align-items:center;padding-top:0.3rem;gap:0.4rem;flex-wrap:wrap;">
                         <div style="display:flex;gap:0.35rem;">
-                            <button onclick="event.stopPropagation();ktCopyRawKey(this)" style="padding:0.32rem 0.65rem;font-size:0.7rem;font-weight:600;border-radius:6px;border:1px solid rgba(255,255,255,0.08);background:rgba(255,255,255,0.05);color:#f1f5f9;cursor:pointer;display:flex;align-items:center;gap:0.25rem;">
-                                <svg width="11" height="11" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"/></svg>
-                                Kopyala
-                            </button>
                             <button onclick="event.stopPropagation();ktOpenEditSshModal('${k.id}', '${k.name.replace(/'/g, "\\'")}', '${(k.description||'').replace(/'/g, "\\'")}')" style="padding:0.32rem 0.65rem;font-size:0.7rem;font-weight:600;border-radius:6px;border:1px solid rgba(255,255,255,0.08);background:rgba(255,255,255,0.05);color:#f1f5f9;cursor:pointer;display:flex;align-items:center;gap:0.25rem;">
                                 <svg width="11" height="11" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24"><path d="M11 4H4a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 113 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
                                 Redaktə
@@ -248,6 +241,14 @@ async function loadSshKeys() {
                 </div>
             </div>`;
         }).join('');
+        // Keep the live controls when the server returns the same rows.
+        if (!container.firstElementChild || container._mdRows !== markup ||
+            container.firstElementChild !== container._mdFirstRow) {
+            container.innerHTML = markup;
+            container._mdRows = markup;
+            container._mdFirstRow = container.firstElementChild;
+        }
+
         if (typeof loadSshKeysDropdown === 'function') {
             loadSshKeysDropdown('srv-key-id');
             loadSshKeysDropdown('edit-srv-key-id');
@@ -261,11 +262,13 @@ function ktToggleKey(btn) {
     const masked = btn.dataset.masked === 'true';
     if (masked) {
         span.textContent = span.getAttribute('data-full') || '-';
-        btn.textContent = 'Gizlət';
+        btn.setAttribute('data-i18n', 'core.2');
+        btn.textContent = window.mdI18n?.t('core.2') ?? 'Gizlət';
         btn.dataset.masked = 'false';
     } else {
         span.textContent = '••••••••••••••••••••••••••••••••••••••••••••';
-        btn.textContent = 'Göstər';
+        btn.setAttribute('data-i18n', 'core.1');
+        btn.textContent = window.mdI18n?.t('core.1') ?? 'Göstər';
         btn.dataset.masked = 'true';
     }
 }
@@ -351,7 +354,7 @@ async function ktHandleCreateSshKey(e) {
         const res = await fetch('/api/ssh-keys', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ name, description: desc, private_key: pk })
+            body: JSON.stringify({ name, description: desc, private_key: normalizeServerKey(pk) })
         });
         if (res.ok) {
             ktToast('"' + name + '" açarı əlavə edildi!', 'success');
@@ -366,21 +369,31 @@ async function ktHandleCreateSshKey(e) {
 async function loadGithubTokenStatus() {
     try {
         const res = await fetch('/api/settings/github-token');
+        if (!res.ok) return;
         const data = await res.json();
         const badge = document.getElementById('coolify-github-token-status-badge');
         const statusEl = document.getElementById('pane-gh-status');
         const input = document.getElementById('pane-gh-token');
-        if (data.token) {
-            if (input) input.value = data.token;
+        const delBtn = document.getElementById('pane-gh-delete-btn');
+
+        if (input) {
+            input.value = '';
+            input.placeholder = data.configured
+                ? `${data.masked_token || '******'} (yeniləmək üçün yeni token yazın)`
+                : 'ghp_...';
+        }
+
+        if (data.configured) {
             if (badge) {
                 badge.textContent = 'Qoşulub';
                 badge.style.background = 'rgba(46,204,113,0.12)';
                 badge.style.color = '#2ecc71';
             }
             if (statusEl) {
-                statusEl.textContent = 'Aktiv';
+                statusEl.textContent = `Aktiv (${data.masked_token || '******'})`;
                 statusEl.style.color = '#2ecc71';
             }
+            if (delBtn) delBtn.style.display = 'inline-block';
             const apiBadge = document.getElementById('subtab-badge-api');
             if (apiBadge) apiBadge.textContent = '1';
         } else {
@@ -393,13 +406,20 @@ async function loadGithubTokenStatus() {
                 statusEl.textContent = 'Token yoxdur';
                 statusEl.style.color = '#64748b';
             }
+            if (delBtn) delBtn.style.display = 'none';
+            const apiBadge = document.getElementById('subtab-badge-api');
+            if (apiBadge) apiBadge.textContent = '0';
         }
     } catch(_) {}
 }
 
 async function savePaneGithubToken() {
-    const token = document.getElementById('pane-gh-token')?.value?.trim();
-    if (!token) { ktToast('Token boş ola bilməz.', 'error'); return; }
+    const input = document.getElementById('pane-gh-token');
+    const token = input?.value?.trim() || '';
+    if (!token) {
+        ktToast('Yeni token daxil edilmədi; mövcud token qorundu.', 'info');
+        return;
+    }
     try {
         const res = await fetch('/api/settings/github-token', {
             method: 'POST',
@@ -407,10 +427,31 @@ async function savePaneGithubToken() {
             body: JSON.stringify({ token })
         });
         if (res.ok) {
+            if (input) input.value = '';
+            githubToken = token;
             ktToast('GitHub token yadda saxlandı!', 'success');
             loadGithubTokenStatus();
+            if (typeof loadGithubToken === 'function') loadGithubToken();
         } else {
             ktToast('Saxlanma xətası.', 'error');
+        }
+    } catch(e) { ktToast('Şəbəkə xətası.', 'error'); }
+}
+
+async function deletePaneGithubToken() {
+    try {
+        const res = await fetch('/api/settings/github-token', {
+            method: 'DELETE'
+        });
+        if (res.ok) {
+            const input = document.getElementById('pane-gh-token');
+            if (input) input.value = '';
+            githubToken = '';
+            ktToast('GitHub token silindi.', 'info');
+            loadGithubTokenStatus();
+            if (typeof loadGithubToken === 'function') loadGithubToken();
+        } else {
+            ktToast('Token silinə bilmədi.', 'error');
         }
     } catch(e) { ktToast('Şəbəkə xətası.', 'error'); }
 }
@@ -460,7 +501,7 @@ async function saveRsaGeneratedKey() {
         const res = await fetch('/api/ssh-keys', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ name, description: 'RSA 4096-bit avtomatik yaradılmış açar', private_key: pk })
+            body: JSON.stringify({ name, description: 'RSA 4096-bit avtomatik yaradılmış açar', private_key: normalizeServerKey(pk) })
         });
         if (res.ok) {
             ktToast('"' + name + '" yadda saxlandı!', 'success');
@@ -548,9 +589,7 @@ async function initKeysTokens() {
         }, delay);
     });
 
-    await loadSshKeys();
-    await loadLocalSshKey();
-    await loadGithubTokenStatus();
-    const savedKeysSubTab = localStorage.getItem('active_keys_subtab') || 'ssh';
+    await Promise.all([loadSshKeys(), loadLocalSshKey(), loadGithubTokenStatus()]);
+    const savedKeysSubTab = sessionStorage.getItem('active_keys_subtab') || 'ssh';
     switchCoolifySubTab(savedKeysSubTab);
 }

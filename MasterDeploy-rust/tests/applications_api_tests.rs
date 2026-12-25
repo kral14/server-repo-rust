@@ -159,3 +159,27 @@ async fn test_autodeploy_center_listing_and_quick_toggle() {
     assert_eq!(watchdog_state.0, 1);
     assert_eq!(watchdog_state.1, 5);
 }
+
+#[tokio::test]
+async fn test_run_ssh_command_uses_shared_pool() {
+    use masterdeploy_rust::applications::run_ssh_command;
+    use masterdeploy_rust::models::Server;
+
+    let pool = SqlitePool::connect("sqlite::memory:").await.unwrap();
+    sqlx::query("CREATE TABLE servers (id TEXT PRIMARY KEY, name TEXT, ip TEXT, ssh_user TEXT, ssh_key TEXT, ssh_key_id TEXT);")
+        .execute(&pool).await.unwrap();
+
+    let server = Server {
+        id: "local-srv".to_string(),
+        name: "Local".to_string(),
+        ip: "127.0.0.1".to_string(),
+        ssh_user: "root".to_string(),
+        ssh_key: "nonexistent".to_string(),
+        ssh_key_id: None,
+        created_at: String::new(),
+        updated_at: String::new(),
+    };
+
+    let res = run_ssh_command(&pool, &server, "echo test").await;
+    assert!(res.is_err(), "Nonexistent SSH key should error gracefully without reconnecting pool");
+}

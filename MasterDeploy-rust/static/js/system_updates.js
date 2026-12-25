@@ -248,6 +248,7 @@ async function pollNewVersion(targetVersion) {
     let attempts = 0;
     
     const pollInterval = setInterval(async () => {
+        if(!mdCanPoll())return;
         attempts++;
         if (cd) cd.textContent = `Yoxlanış cəhdi ${attempts} (Yeni versiya gözlənilir)...`;
         
@@ -306,7 +307,6 @@ const LOG_ICONS = {
     info: { icon: '<i data-lucide="info" style="width:16px;height:16px;color:#38bdf8;"></i>', color: '#9aa0a6', tagClass: 'term-tag-info', label: 'Məlumat' },
     delete: { icon: '<i data-lucide="trash-2" style="width:16px;height:16px;color:#ff1744;"></i>', color: '#ff1744', tagClass: 'term-tag-error', label: 'Silinmə' },
     setup: { icon: '<i data-lucide="settings" style="width:16px;height:16px;color:#00e676;"></i>', color: '#00e676', tagClass: 'term-tag-success', label: 'Qurulum' },
-    tunnels: { icon: '<i data-lucide="cloud" style="width:16px;height:16px;color:#38bdf8;"></i>', color: '#38bdf8', tagClass: 'term-tag-info', label: 'Tünel' },
 };
 
 let activityLogsState = {

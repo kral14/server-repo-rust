@@ -16,10 +16,10 @@ const windowNames = {
     'server-modal': '🖥️ Server Əlavə Et',
     'server-edit-modal': '✏️ Server Redaktə Et',
     'server-conn-modal': '🔌 Server Bağlantı Ayarları',
+    'server-host-key-modal': '🔑 SSH Host-Key Təsdiqi',
     'server-console-modal': '💻 SSH Konsolu',
     'server-volumes-modal': '💾 Docker Volumları & Disk',
     'app-settings-modal': '⚙️ Layihə Ayarları',
-    'cf-terminal-modal': '☁️ Cloudflare Terminalı',
     'logs-modal': '📋 Layihə Loqları',
     'system-update-modal': '🔄 Sistem Yeniləmələri',
     'help-modal': '💡 Kömək Mərkəzi',
@@ -33,9 +33,6 @@ const windowNames = {
     'server-clean-modal': '🧹 Server Dərindən Təmizləmə',
     'plugin-server-select-modal': '🌐 Modul Quraşdırma Mərkəzi',
     'plugins-modal': '🧩 Modullar (Plugins)',
-    'create-tunnel-modal': '🌐 Yeni Tünel Yarat',
-    'attach-route-modal': '🔗 Tünelə Layihə Qoş',
-    'tunnel-history-modal': '⏱️ Keçid Link Tarixçəsi',
     'postgres-modal': '<i data-lucide="database" style="width:13px;height:13px;margin-right:6px;vertical-align:-2px;color:#38bdf8;"></i>PostgreSQL',
     'win-dashboard': '📊 İdarəetmə Paneli (Dashboard)',
     'win-servers': '🖥️ Serverlər',
@@ -319,39 +316,118 @@ document.addEventListener('click', (e) => {
     }
 });
 
-// Səhifə yenilənəndə bütün açıq və kiçildilmiş pəncərələrin statusunu yadda saxla
-function saveActiveWindowsState() {
+const WINDOWS_STATE_STORAGE_KEY = 'desktop_windows_state';
+const RESTORABLE_MODAL_IDS = new Set([
+    'help-modal',
+    'plugins-modal',
+    'activity-log-modal'
+]);
+const EXCLUDED_DESKTOP_WINDOW_IDS = new Set([
+    'win-app-details'
+]);
+let desktopWindowsRestoreCompleted = false;
+let isRestoringDesktopWindows = false;
+
+function normalizeTabId(tabId) {
+    if (!tabId || typeof tabId !== 'string') return null;
+    const trimmed = tabId.trim();
+    if (!trimmed) return null;
+    return trimmed === 'autodeploy' ? 'background-services' : trimmed;
+}
+
+function getCurrentActiveTabId() {
     try {
+        const activeTabs = document.querySelectorAll('[id^="tab-"].active');
+        for (const el of activeTabs) {
+            if (!el.closest('.desktop-tab-window') && !el.closest('.modal-backdrop')) {
+                const style = window.getComputedStyle(el);
+                if (style.display !== 'none' && style.visibility !== 'hidden') {
+                    return normalizeTabId(el.id.slice(4));
+                }
+            }
+        }
+        if (typeof currentTab === 'string' && currentTab) {
+            return normalizeTabId(currentTab);
+        }
+        if (typeof window !== 'undefined' && typeof window.currentTab === 'string' && window.currentTab) {
+            return normalizeTabId(window.currentTab);
+        }
+        const stored = sessionStorage.getItem('activeTab')
+            || sessionStorage.getItem('active_tab');
+        if (stored) {
+            return normalizeTabId(stored);
+        }
+    } catch (e) {}
+    return null;
+}
+
+function isSafeRestorableWindowId(winId) {
+    if (!winId || typeof winId !== 'string') return false;
+    if (RESTORABLE_MODAL_IDS.has(winId)) return true;
+    if (winId.startsWith('win-')) {
+        const tabId = normalizeTabId(winId.slice(4));
+        if (!tabId || !Object.hasOwn(tabFilesMap,tabId)) return false;
+        return !EXCLUDED_DESKTOP_WINDOW_IDS.has(`win-${tabId}`);
+    }
+    return false;
+}
+
+function isRestorableDesktopWindow(winId, currentTabId) {
+    if (!isSafeRestorableWindowId(winId)) return false;
+    if (winId.startsWith('win-')) {
+        const tabId = normalizeTabId(winId.slice(4));
+        if (currentTabId && tabId === currentTabId) return false;
+    }
+    return true;
+}
+
+// Səhifə yenilənəndə yalnız təhlükəsiz açıq və kiçildilmiş pəncərələrin statusunu cari tab üzrə yadda saxla
+function saveActiveWindowsState() {
+    if (!desktopWindowsRestoreCompleted || isRestoringDesktopWindows) return;
+    try {
+        const restorableActive = Object.keys(activeWindows).filter(isSafeRestorableWindowId);
+        const restorableSet = new Set(restorableActive);
         const state = {
-            active: Object.keys(activeWindows),
-            minimized: Object.keys(minimizedWindows),
-            maximized: Object.keys(activeWindows).filter(id => {
+            active: restorableActive,
+            minimized: Object.keys(minimizedWindows).filter(id => restorableSet.has(id)),
+            maximized: restorableActive.filter(id => {
                 const b = document.getElementById(id);
                 const c = b ? b.querySelector('.modal-card') : null;
-                return c && c.classList.contains('maximized');
+                return !!(c && c.classList.contains('maximized'));
             })
         };
-        localStorage.setItem('desktop_windows_state', JSON.stringify(state));
+        sessionStorage.setItem(WINDOWS_STATE_STORAGE_KEY, JSON.stringify(state));
     } catch (e) {
         console.error("Failed to save windows state", e);
     }
 }
 
-// Səhifə yeniləndikdə əvvəl açıq olan bütün pəncərələri avtomatik aç və bərpa et
+// Səhifə yeniləndikdə əvvəl açıq olan təhlükəsiz pəncərələri avtomatik aç və bərpa et
 async function restoreDesktopWindowsState() {
+    if (isRestoringDesktopWindows) return;
+    isRestoringDesktopWindows = true;
     try {
-        const raw = localStorage.getItem('desktop_windows_state');
+        const raw = sessionStorage.getItem(WINDOWS_STATE_STORAGE_KEY);
         if (!raw) return;
         const state = JSON.parse(raw);
-        if (!state || !Array.isArray(state.active) || state.active.length === 0) return;
+        if (!state || typeof state !== 'object' || !Array.isArray(state.active) || state.active.length === 0) return;
+
+        const currentTabId = getCurrentActiveTabId();
+        const activeToRestore = [...new Set(
+            state.active.filter(winId => isRestorableDesktopWindow(winId, currentTabId))
+        )];
+        if (activeToRestore.length === 0) return;
+
+        const maximizedSet = new Set(Array.isArray(state.maximized) ? state.maximized : []);
+        const minimizedSet = new Set(Array.isArray(state.minimized) ? state.minimized : []);
 
         if (typeof ensureModalsLoaded === 'function') {
             await ensureModalsLoaded();
         }
 
-        for (const winId of state.active) {
+        for (const winId of activeToRestore) {
             if (winId.startsWith('win-')) {
-                const tabId = winId.replace('win-', '');
+                const tabId = winId.slice(4);
                 if (typeof openDesktopWindow === 'function') {
                     await openDesktopWindow(tabId);
                 }
@@ -361,15 +437,25 @@ async function restoreDesktopWindowsState() {
                     await showModal(winId);
                 }
             }
-            if (state.maximized && state.maximized.includes(winId)) {
-                maximizeWindow(winId);
-            }
-            if (state.minimized && state.minimized.includes(winId)) {
-                minimizeWindow(winId);
+            if (activeWindows[winId]) {
+                if (maximizedSet.has(winId)) {
+                    const b = document.getElementById(winId);
+                    const c = b ? b.querySelector('.modal-card') : null;
+                    if (c && !c.classList.contains('maximized')) {
+                        maximizeWindow(winId);
+                    }
+                }
+                if (minimizedSet.has(winId) && !minimizedWindows[winId]) {
+                    minimizeWindow(winId);
+                }
             }
         }
     } catch (e) {
         console.error("Failed to restore desktop windows", e);
+    } finally {
+        isRestoringDesktopWindows = false;
+        desktopWindowsRestoreCompleted = true;
+        saveActiveWindowsState();
     }
 }
 
@@ -691,6 +777,7 @@ function minimizeWindow(windowId) {
     if (!backdrop) return;
     backdrop.classList.add('minimized');
     minimizedWindows[windowId] = true;
+    if(windowId==='activity-log-modal')pauseActivityPolling();
     saveActiveWindowsState();
     updateTaskbar();
 }
@@ -704,6 +791,8 @@ function restoreWindow(windowId) {
     }
     bringToFront(windowId);
     delete minimizedWindows[windowId];
+    if(windowId==='activity-log-modal')resumeActivityPolling();
+    if(windowId==='win-applications')scheduleStatsCycle(0);
     saveActiveWindowsState();
     updateTaskbar();
 }
@@ -915,6 +1004,84 @@ function showToast(message, type = 'info') {
 // Universal Custom Confirm & Alert Dialog System (Modern Premium Modals)
 // ==========================================================================
 
+const modalOpenerMap = {};
+
+function getVisibleFocusableElements(container) {
+    if (!container) return [];
+    const selector = [
+        'a[href]',
+        'button:not([disabled])',
+        'input:not([type="hidden"]):not([disabled])',
+        'select:not([disabled])',
+        'textarea:not([disabled])',
+        '[tabindex]:not([tabindex="-1"])'
+    ].join(', ');
+    return Array.from(container.querySelectorAll(selector)).filter((el) => {
+        if (el.disabled || el.getAttribute('aria-hidden') === 'true') return false;
+        const style = window.getComputedStyle(el);
+        if (style.display === 'none' || style.visibility === 'hidden') return false;
+        return el.getClientRects().length > 0;
+    });
+}
+
+function getTopActiveModalId() {
+    let topWindowId = null;
+    let maxZ = -1;
+    Object.keys(activeWindows).forEach((winId) => {
+        if (activeWindows[winId] && !minimizedWindows[winId]) {
+            const backdrop = document.getElementById(winId);
+            if (backdrop && window.getComputedStyle(backdrop).display !== 'none') {
+                const card = backdrop.querySelector('.modal-card');
+                const z = card ? (parseInt(card.style.zIndex, 10) || 0) : 0;
+                if (z >= maxZ) {
+                    maxZ = z;
+                    topWindowId = winId;
+                }
+            }
+        }
+    });
+    return topWindowId;
+}
+
+function isConfirmModalOpen() {
+    const confirmEl = document.getElementById('confirm-card-modal');
+    return !!(confirmEl && window.getComputedStyle(confirmEl).display !== 'none');
+}
+
+function trapModalTabKey(e, container) {
+    if (e.key !== 'Tab' || !container) return;
+    const focusables = getVisibleFocusableElements(container);
+    if (focusables.length === 0) {
+        e.preventDefault();
+        return;
+    }
+    const first = focusables[0];
+    const last = focusables[focusables.length - 1];
+    const active = document.activeElement;
+    if (!container.contains(active)) {
+        e.preventDefault();
+        (e.shiftKey ? last : first).focus();
+        return;
+    }
+    if (e.shiftKey && active === first) {
+        e.preventDefault();
+        last.focus();
+    } else if (!e.shiftKey && active === last) {
+        e.preventDefault();
+        first.focus();
+    }
+}
+
+function focusInitialModalElement(container) {
+    const focusables = getVisibleFocusableElements(container);
+    if (focusables.length === 0) return;
+    const preferred = focusables.find((el) => {
+        const tag = el.tagName;
+        return tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA';
+    });
+    (preferred || focusables[0]).focus();
+}
+
 /**
  * Modern Custom Confirm Modal (Promise-based)
  * @param {string|Object} options
@@ -928,12 +1095,13 @@ function showConfirmModal(options) {
         opts = options;
     }
 
-    const title = opts.title || 'Təsdiq Tələb Olunur';
+    const tr = (k, fb) => (window.mdI18n ? window.mdI18n.t(k) : fb);
+    const title = opts.title || tr('confirm.defaultTitle', 'Təsdiq Tələb Olunur');
     const message = opts.message || opts.body || '';
     const subtitle = opts.subtitle || '';
     const warning = opts.warning || '';
-    const confirmText = opts.confirmText || 'Təsdiqlə';
-    const cancelText = opts.cancelText || 'Ləğv Et';
+    const confirmText = opts.confirmText || tr('confirm.confirmBtn', 'Təsdiqlə');
+    const cancelText = opts.cancelText || tr('confirm.cancelBtn', 'Ləğv Et');
     const type = opts.type || (warning || opts.danger ? 'danger' : 'primary'); // 'danger' | 'warning' | 'primary' | 'info'
     const defaultIcon = type === 'danger' ? '⚠️' : (type === 'warning' ? '⚡' : '❓');
     const icon = opts.icon || defaultIcon;
@@ -968,18 +1136,20 @@ function showConfirmModal(options) {
             }
         }
 
-        if (titleEl) titleEl.textContent = title;
+        if (titleEl) { if (window.mdI18n) window.mdI18n.bindText(titleEl, title); else titleEl.textContent = title; }
         if (subEl) {
             if (subtitle) {
                 subEl.style.display = 'block';
-                subEl.textContent = subtitle;
+                if (window.mdI18n) window.mdI18n.bindText(subEl, subtitle); else subEl.textContent = subtitle;
             } else {
                 subEl.style.display = 'none';
             }
         }
 
         if (bodyEl) {
+            bodyEl.removeAttribute('data-i18n');
             bodyEl.innerHTML = message;
+            if (window.mdI18n && !message.includes('<')) window.mdI18n.bindText(bodyEl, message);
             bodyEl.style.display = message ? 'block' : 'none';
         }
 
@@ -994,11 +1164,11 @@ function showConfirmModal(options) {
 
         if (noBtn) {
             noBtn.style.display = 'inline-block';
-            noBtn.textContent = cancelText;
+            if (window.mdI18n) window.mdI18n.bindText(noBtn, cancelText); else noBtn.textContent = cancelText;
         }
 
         if (yesBtn) {
-            yesBtn.textContent = confirmText;
+            if (window.mdI18n) window.mdI18n.bindText(yesBtn, confirmText); else yesBtn.textContent = confirmText;
             if (type === 'danger') {
                 yesBtn.style.background = 'linear-gradient(135deg, #ef4444, #dc2626)';
                 yesBtn.style.color = '#fff';
@@ -1014,17 +1184,33 @@ function showConfirmModal(options) {
             }
         }
 
+        const openerEl = (document.activeElement && document.activeElement !== document.body)
+            ? document.activeElement
+            : null;
+        modal.setAttribute('role', 'dialog');
+        modal.setAttribute('aria-modal', 'true');
         modal.style.display = 'flex';
         modal.style.zIndex = '10000010';
+        const initialBtn = (type === 'danger' && noBtn && window.getComputedStyle(noBtn).display !== 'none')
+            ? noBtn
+            : yesBtn;
+        if (initialBtn) {
+            setTimeout(() => initialBtn.focus(), 20);
+        }
 
         let isDone = false;
         const cleanup = (result) => {
             if (isDone) return;
             isDone = true;
             modal.style.display = 'none';
-            document.removeEventListener('keydown', keyHandler);
+            document.removeEventListener('keydown', keyHandler, true);
             if (result && typeof opts.onConfirm === 'function') {
                 opts.onConfirm();
+            }
+            if (openerEl && openerEl.isConnected && typeof openerEl.focus === 'function') {
+                setTimeout(() => {
+                    if (openerEl.isConnected) openerEl.focus();
+                }, 10);
             }
             resolve(result);
         };
@@ -1032,13 +1218,23 @@ function showConfirmModal(options) {
         const keyHandler = (e) => {
             if (e.key === 'Escape') {
                 e.preventDefault();
+                e.stopPropagation();
+                e.stopImmediatePropagation();
                 cleanup(false);
+            } else if (e.key === 'Tab') {
+                trapModalTabKey(e, modal);
             } else if (e.key === 'Enter') {
-                e.preventDefault();
-                cleanup(true);
+                if (document.activeElement === noBtn || document.activeElement === yesBtn) {
+                    return;
+                }
+                if (type !== 'danger') {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    cleanup(true);
+                }
             }
         };
-        document.addEventListener('keydown', keyHandler);
+        document.addEventListener('keydown', keyHandler, true);
 
         yesBtn.onclick = (e) => {
             e.stopPropagation();
@@ -1116,18 +1312,20 @@ function showAlertModal(options, customTitle, customType) {
             }
         }
 
-        if (titleEl) titleEl.textContent = title;
+        if (titleEl) { if (window.mdI18n) window.mdI18n.bindText(titleEl, title); else titleEl.textContent = title; }
         if (subEl) {
             if (subtitle) {
                 subEl.style.display = 'block';
-                subEl.textContent = subtitle;
+                if (window.mdI18n) window.mdI18n.bindText(subEl, subtitle); else subEl.textContent = subtitle;
             } else {
                 subEl.style.display = 'none';
             }
         }
 
         if (bodyEl) {
+            bodyEl.removeAttribute('data-i18n');
             bodyEl.innerHTML = message;
+            if (window.mdI18n && !message.includes('<')) window.mdI18n.bindText(bodyEl, message);
             bodyEl.style.display = message ? 'block' : 'none';
         }
 
@@ -1135,13 +1333,21 @@ function showAlertModal(options, customTitle, customType) {
         if (noBtn) noBtn.style.display = 'none';
 
         if (yesBtn) {
-            yesBtn.textContent = buttonText;
+            if (window.mdI18n) window.mdI18n.bindText(yesBtn, buttonText); else yesBtn.textContent = buttonText;
             yesBtn.style.background = 'linear-gradient(135deg, #7c3aed, #00d2ff)';
             yesBtn.style.color = '#fff';
         }
 
+        const openerEl = (document.activeElement && document.activeElement !== document.body)
+            ? document.activeElement
+            : null;
+        modal.setAttribute('role', 'dialog');
+        modal.setAttribute('aria-modal', 'true');
         modal.style.display = 'flex';
         modal.style.zIndex = '10000010';
+        if (yesBtn) {
+            setTimeout(() => yesBtn.focus(), 20);
+        }
 
         let isDone = false;
         const cleanup = () => {
@@ -1149,17 +1355,31 @@ function showAlertModal(options, customTitle, customType) {
             isDone = true;
             modal.style.display = 'none';
             if (noBtn) noBtn.style.display = 'inline-block';
-            document.removeEventListener('keydown', keyHandler);
+            document.removeEventListener('keydown', keyHandler, true);
+            if (openerEl && openerEl.isConnected && typeof openerEl.focus === 'function') {
+                setTimeout(() => {
+                    if (openerEl.isConnected) openerEl.focus();
+                }, 10);
+            }
             resolve();
         };
 
         const keyHandler = (e) => {
-            if (e.key === 'Escape' || e.key === 'Enter') {
+            if (e.key === 'Escape') {
                 e.preventDefault();
+                e.stopPropagation();
+                e.stopImmediatePropagation();
+                cleanup();
+            } else if (e.key === 'Tab') {
+                trapModalTabKey(e, modal);
+            } else if (e.key === 'Enter') {
+                if (document.activeElement === yesBtn) return;
+                e.preventDefault();
+                e.stopPropagation();
                 cleanup();
             }
         };
-        document.addEventListener('keydown', keyHandler);
+        document.addEventListener('keydown', keyHandler, true);
 
         yesBtn.onclick = (e) => {
             e.stopPropagation();
@@ -1204,6 +1424,9 @@ async function ensureModalsLoaded() {
             if (container) {
                 container.innerHTML = html;
                 modalsLoaded = true;
+                if (window.mdI18n) {
+                    window.mdI18n.apply(container);
+                }
                 if (window.lucide && typeof lucide.createIcons === 'function') {
                     lucide.createIcons();
                 }
@@ -1222,11 +1445,16 @@ async function ensureModalsLoaded() {
 
 // Modal management
 async function showModal(id) {
+    if (!activeWindows[id] && document.activeElement && document.activeElement !== document.body) {
+        modalOpenerMap[id] = document.activeElement;
+    }
     if (!document.getElementById(id)) {
         await ensureModalsLoaded();
     }
     const backdrop = document.getElementById(id);
     if (!backdrop) return;
+    backdrop.setAttribute('role', 'dialog');
+    backdrop.setAttribute('aria-modal', 'true');
 
     const name = windowNames[id] || '💻 Pəncərə';
     initializeWindow(id, name);
@@ -1288,6 +1516,14 @@ async function showModal(id) {
 
     bringToFront(id);
     updateTaskbar();
+
+    if (card) {
+        setTimeout(() => {
+            if (!card.contains(document.activeElement)) {
+                focusInitialModalElement(card);
+            }
+        }, 30);
+    }
 }
 
 // Global modal close logic
@@ -1298,9 +1534,12 @@ function closeModal(id) {
     backdrop.classList.remove('active');
     backdrop.style.display = 'none';
 
+    const wasOpen = Boolean(activeWindows[id] || minimizedWindows[id]);
     delete activeWindows[id];
     delete minimizedWindows[id];
-    saveActiveWindowsState();
+    if (wasOpen) {
+        saveActiveWindowsState();
+    }
 
     if (id === 'logs-modal') {
         stopLogPolling();
@@ -1322,37 +1561,50 @@ function closeModal(id) {
         const tabId = id.replace('win-', '');
         const chip = document.querySelector(`.topbar-nav-chip[data-topbar-tab="${tabId}"]`);
         if (chip) chip.classList.remove('active');
-        if (tabId === 'background-services' && typeof stopTunnelAutoSync === 'function') {
-            stopTunnelAutoSync();
-        }
+
     }
 
     updateTaskbar();
+
+    const opener = modalOpenerMap[id];
+    delete modalOpenerMap[id];
+
+    const remainingTopId = getTopActiveModalId();
+    if (remainingTopId && !isConfirmModalOpen()) {
+        const topCard = document.getElementById(remainingTopId)?.querySelector('.modal-card');
+        if (topCard && !topCard.contains(document.activeElement)) {
+            setTimeout(() => focusInitialModalElement(topCard), 10);
+        }
+    } else if (!isConfirmModalOpen() && opener && opener.isConnected && typeof opener.focus === 'function') {
+        setTimeout(() => {
+            if (opener.isConnected) opener.focus();
+        }, 10);
+    }
 }
 
 
-// ESC düyməsi ilə ən öndəki (aktiv) pəncərəni bağlamaq
+// ESC və Tab klaviatura idarəsi: yalnız ən üstdəki aktiv modalda işləyir
 document.addEventListener('keydown', (e) => {
+    if (isConfirmModalOpen()) {
+        return;
+    }
+
     if (e.key === 'Escape') {
-        let topWindowId = null;
-        let maxZ = -1;
-        Object.keys(activeWindows).forEach(winId => {
-            if (activeWindows[winId] && !minimizedWindows[winId]) {
-                const backdrop = document.getElementById(winId);
-                if (backdrop) {
-                    const card = backdrop.querySelector('.modal-card');
-                    if (card) {
-                        const z = parseInt(card.style.zIndex) || 0;
-                        if (z > maxZ) {
-                            maxZ = z;
-                            topWindowId = winId;
-                        }
-                    }
-                }
-            }
-        });
+        const topWindowId = getTopActiveModalId();
         if (topWindowId) {
+            e.preventDefault();
             closeModal(topWindowId);
+        }
+        return;
+    }
+
+    if (e.key === 'Tab') {
+        const topWindowId = getTopActiveModalId();
+        if (topWindowId) {
+            const topCard = document.getElementById(topWindowId)?.querySelector('.modal-card');
+            if (topCard) {
+                trapModalTabKey(e, topCard);
+            }
         }
     }
 
@@ -1512,7 +1764,7 @@ async function openDesktopWindow(tabId) {
 function triggerTabSpecificLoader(tabId) {
     if (tabId === 'background-services') {
         if (typeof switchBgSubTab === 'function') {
-            const savedBgSub = localStorage.getItem('active_bg_subtab') || (typeof currentBgSubTab !== 'undefined' ? currentBgSubTab : 'autodeploy');
+            const savedBgSub = sessionStorage.getItem('active_bg_subtab') || (typeof currentBgSubTab !== 'undefined' ? currentBgSubTab : 'autodeploy');
             switchBgSubTab(savedBgSub);
         }
     } else if (tabId === 'servers') {
@@ -1566,7 +1818,7 @@ async function navigateDesktopSubTab(mainTabId, subTabId, actionFn) {
 
     if (mainTabId === 'background-services' && subTabId) {
         try {
-            localStorage.setItem('active_bg_subtab', subTabId);
+            sessionStorage.setItem('active_bg_subtab', subTabId);
         } catch (e) {}
     }
 

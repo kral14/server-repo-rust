@@ -83,10 +83,17 @@ async function loadPaneGithubToken() {
         if (res.ok) {
             const data = await res.json();
             const input = document.getElementById('pane-gh-token');
-            if (input && data.token) {
-                input.value = data.token;
-                checkPaneGithubConnection(data.token);
+            if (input) input.value = '';
+            if (data.configured) {
+                if (input) input.placeholder = `Saxlanılmış token: ${data.masked_token || '****'} (dəyişdirmək üçün yenisini yazın)`;
+                const statusEl = document.getElementById('pane-gh-status');
+                if (statusEl) {
+                    statusEl.innerText = `Qorunur (${data.masked_token || '***'})`;
+                    statusEl.style.color = 'var(--accent)';
+                }
+                updatePaneGithubConnectionStatus('ok');
             } else {
+                if (input) input.placeholder = 'ghp_xxxxxxxxxxxxxxxxxxxx';
                 updatePaneGithubConnectionStatus('incomplete');
             }
         }
@@ -96,7 +103,8 @@ async function loadPaneGithubToken() {
 }
 
 async function savePaneGithubToken() {
-    const token = document.getElementById('pane-gh-token').value.trim();
+    const input = document.getElementById('pane-gh-token');
+    const token = input ? input.value.trim() : '';
     try {
         const res = await fetch('/api/settings/github-token', {
             method: 'POST',
@@ -104,9 +112,15 @@ async function savePaneGithubToken() {
             body: JSON.stringify({ token })
         });
         if (res.ok) {
-            showToast('GitHub Token yeniləndi!', 'success');
-            githubToken = token; // sync global var
-            checkPaneGithubConnection(token);
+            const data = await res.json();
+            showToast(token ? 'GitHub Token yeniləndi!' : 'Mövcud GitHub Token qorundu.', 'success');
+            if (input) input.value = '';
+            if (token) {
+                githubToken = token; // sync global var
+                checkPaneGithubConnection(token);
+            } else if (data.configured) {
+                loadPaneGithubToken();
+            }
         } else {
             showToast('Token yadda saxlanıla bilmədi.', 'error');
         }

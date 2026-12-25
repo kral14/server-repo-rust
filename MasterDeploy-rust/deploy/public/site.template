@@ -1,0 +1,67 @@
+upstream gw_@ID@ {
+    zone gw_@ID@ 64k;
+    server @PRIMARY@ max_fails=1 fail_timeout=6s;
+    @BACKUP@
+}
+upstream write_@ID@ {
+    server @PRIMARY@;
+}
+server {
+    listen 443 ssl;
+    server_name @HOST@;
+    ssl_certificate /etc/letsencrypt/live/@HOST@/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/@HOST@/privkey.pem;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    access_log /dev/stdout md_public;
+    add_header X-Content-Type-Options nosniff always;
+    add_header Referrer-Policy strict-origin-when-cross-origin always;
+    location = /_md_check {
+        internal;
+        auth_request off;
+        proxy_pass_request_body off;
+        proxy_pass_request_headers off;
+        proxy_set_header Content-Length "";
+        proxy_method GET;
+        proxy_pass http://172.18.0.3:3000/_public_gate/@REV@;
+    }
+    location / {
+        auth_request /_md_check;
+        limit_req zone=md_public_rate burst=30 nodelay;
+        limit_req_status 429;
+        proxy_set_header Host $host;
+        proxy_set_header X-Gateway-Secret "";
+        proxy_hide_header X-Gateway-Secret;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header Forwarded "";
+        proxy_set_header X-Forwarded-Host $host;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $md_connection;
+        proxy_connect_timeout 2s;
+        proxy_read_timeout 60s;
+        proxy_next_upstream error timeout http_502 http_503 http_504;
+        proxy_next_upstream_tries 2;
+        proxy_pass http://gw_@ID@;
+        if ($request_method !~ ^(GET|HEAD)$) { return 418; }
+        error_page 418 = @write;
+    }
+    location @write {
+        auth_request /_md_check;
+        limit_req zone=md_public_rate burst=30 nodelay;
+        limit_req_status 429;
+        proxy_set_header Host $host;
+        proxy_set_header X-Gateway-Secret "";
+        proxy_hide_header X-Gateway-Secret;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header Forwarded "";
+        proxy_set_header X-Forwarded-Host $host;
+        proxy_connect_timeout 2s;
+        proxy_read_timeout 60s;
+        proxy_next_upstream off;
+        proxy_pass http://write_@ID@;
+    }
+}

@@ -16,16 +16,14 @@ pub fn router() -> Router<AppState> {
         .route("/docs", get(get_docs))
         .route("/update", post(trigger_system_update))
         .route("/local-ssh-key", get(get_local_ssh_key))
+        .route("/backups", get(crate::backups::list).post(crate::backups::create))
 }
 
 pub fn settings_router() -> Router<AppState> {
     Router::new()
-        .route("/github-token", get(get_github_token).post(save_github_token))
+        .route("/github-token", get(get_github_token).post(save_github_token).delete(delete_github_token))
         .route("/background-services", get(get_background_services_settings).post(save_background_services_settings))
         .route("/background-services/clean-now", post(trigger_clean_now))
-        .route("/background-services/tunnel-check-now", post(trigger_tunnel_check_now))
-        .route("/background-services/tunnel-watchdog-disabled", get(get_tunnel_watchdog_disabled_apps))
-        .route("/background-services/tunnel-watchdog-toggle/:app_id", post(toggle_app_tunnel_watchdog))
 }
 
 
@@ -37,7 +35,10 @@ pub fn activity_logs_router() -> Router<AppState> {
 
 #[derive(serde::Deserialize)]
 pub struct GithubTokenInput {
-    pub token: String,
+    #[serde(default)]
+    pub token: Option<String>,
+    #[serde(default)]
+    pub clear: Option<bool>,
 }
 
 #[derive(serde::Deserialize)]
@@ -84,20 +85,36 @@ pub async fn get_changelog(State(_state): State<AppState>) -> axum::response::Re
 
 pub async fn get_docs() -> axum::response::Response {
     let url = "https://raw.githubusercontent.com/kral14/server-repo-rust/main/MasterDeploy-rust/static/docs.json";
-    let output = std::process::Command::new("curl").args(["-s", url]).output();
-    let text = if let Ok(out) = output {
-        String::from_utf8_lossy(&out.stdout).to_string()
-    } else {
-        "{}".to_string()
+    let local_content = std::fs::read_to_string("MasterDeploy-rust/static/docs.json")
+        .unwrap_or_else(|_| "{}".to_string());
+
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_millis(2000))
+        .build()
+        .unwrap_or_default();
+
+    let text = match client.get(url).send().await {
+        Ok(res) if res.status().is_success() => {
+            let remote_text = res.text().await.unwrap_or_default();
+            if remote_text.trim().starts_with('{') {
+                remote_text
+            } else {
+                local_content
+            }
+        }
+        _ => local_content,
     };
+
     axum::response::Response::builder()
         .header("Content-Type", "application/json")
+        .header("Cache-Control", "no-cache")
         .body(axum::body::Body::from(text))
         .unwrap()
 }
 
 pub async fn get_local_ssh_key() -> Result<Json<serde_json::Value>, (StatusCode, String)> {
-    let pub_key = crate::ssh::get_local_ssh_key_content()
+    let pub_key = crate::ssh::get_local_ssh_key_content_async()
+        .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
 
     Ok(Json(serde_json::json!({
@@ -112,28 +129,85 @@ pub async fn get_github_token(State(state): State<AppState>) -> Result<Json<serd
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
     let token = row.map(|r| r.0).unwrap_or_default();
-    Ok(Json(serde_json::json!({ "token": token })))
+    let trimmed = token.trim();
+    let configured = !trimmed.is_empty();
+    let masked_token = if configured {
+        Some(crate::utils::mask_github_token(trimmed))
+    } else {
+        None
+    };
+    Ok(Json(serde_json::json!({
+        "configured": configured,
+        "masked_token": masked_token
+    })))
 }
 
 pub async fn save_github_token(
     State(state): State<AppState>,
     Json(input): Json<GithubTokenInput>,
-) -> Result<Json<bool>, (StatusCode, String)> {
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    if input.clear == Some(true) {
+        return delete_github_token(State(state)).await;
+    }
+
+    let trimmed = input.token.as_deref().map(str::trim).unwrap_or("");
+    if trimmed.is_empty() {
+        let existing: Option<(String,)> = sqlx::query_as("SELECT value FROM settings WHERE key = 'github_token'")
+            .fetch_optional(&state.db)
+            .await
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        let existing_val = existing.map(|r| r.0).unwrap_or_default();
+        let configured = !existing_val.trim().is_empty();
+        let masked_token = if configured {
+            Some(crate::utils::mask_github_token(existing_val.trim()))
+        } else {
+            None
+        };
+        return Ok(Json(serde_json::json!({
+            "success": true,
+            "unchanged": true,
+            "configured": configured,
+            "masked_token": masked_token
+        })));
+    }
+
     sqlx::query(
         "INSERT INTO settings (key, value) VALUES ('github_token', ?) \
          ON CONFLICT(key) DO UPDATE SET value = excluded.value"
     )
-    .bind(&input.token)
+    .bind(trimmed)
     .execute(&state.db)
     .await
     .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
-    // Perform docker login
-    crate::perform_docker_login(&input.token).await;
+    // Perform docker login via stdin
+    crate::perform_docker_login(trimmed).await;
 
     add_activity_log_pro(&state.db, "Qlobal GitHub Personal Access Token (PAT) yeniləndi.", "info", Some("Settings"), Some("admin"), None, None).await;
 
-    Ok(Json(true))
+    Ok(Json(serde_json::json!({
+        "success": true,
+        "unchanged": false,
+        "configured": true,
+        "masked_token": crate::utils::mask_github_token(trimmed)
+    })))
+}
+
+pub async fn delete_github_token(
+    State(state): State<AppState>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    sqlx::query("DELETE FROM settings WHERE key = 'github_token'")
+        .execute(&state.db)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+    add_activity_log_pro(&state.db, "Qlobal GitHub Personal Access Token (PAT) silindi.", "warning", Some("Settings"), Some("admin"), None, None).await;
+
+    Ok(Json(serde_json::json!({
+        "success": true,
+        "configured": false,
+        "masked_token": serde_json::Value::Null
+    })))
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -141,8 +215,6 @@ pub struct BackgroundServicesSettings {
     pub autodeploy_enabled: bool,
     pub autoclean_enabled: bool,
     pub autoclean_days: i32,
-    pub tunnel_watchdog_enabled: bool,
-    pub tunnel_watchdog_interval: i32,
 }
 
 pub async fn get_background_services_settings(
@@ -157,18 +229,10 @@ pub async fn get_background_services_settings(
     let autoclean_days_str: String = sqlx::query_scalar("SELECT value FROM settings WHERE key = 'bg_autoclean_days'")
         .fetch_optional(&state.db).await.unwrap_or_default().unwrap_or_else(|| "30".to_string());
 
-    let tunnel_watchdog_enabled: String = sqlx::query_scalar("SELECT value FROM settings WHERE key = 'bg_tunnel_watchdog_enabled'")
-        .fetch_optional(&state.db).await.unwrap_or_default().unwrap_or_else(|| "1".to_string());
-
-    let tunnel_watchdog_interval_str: String = sqlx::query_scalar("SELECT value FROM settings WHERE key = 'bg_tunnel_watchdog_interval'")
-        .fetch_optional(&state.db).await.unwrap_or_default().unwrap_or_else(|| "2".to_string());
-
     Ok(Json(BackgroundServicesSettings {
         autodeploy_enabled: autodeploy_enabled == "1" || autodeploy_enabled == "true",
         autoclean_enabled: autoclean_enabled == "1" || autoclean_enabled == "true",
         autoclean_days: autoclean_days_str.parse().unwrap_or(30),
-        tunnel_watchdog_enabled: tunnel_watchdog_enabled == "1" || tunnel_watchdog_enabled == "true",
-        tunnel_watchdog_interval: tunnel_watchdog_interval_str.parse().unwrap_or(2),
     }))
 }
 
@@ -177,14 +241,11 @@ pub async fn save_background_services_settings(
     Json(payload): Json<BackgroundServicesSettings>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
     let autoclean_days_str = payload.autoclean_days.to_string();
-    let tunnel_watchdog_interval_str = payload.tunnel_watchdog_interval.to_string();
 
     let items = vec![
         ("bg_autodeploy_enabled", if payload.autodeploy_enabled { "1" } else { "0" }),
         ("bg_autoclean_enabled", if payload.autoclean_enabled { "1" } else { "0" }),
         ("bg_autoclean_days", autoclean_days_str.as_str()),
-        ("bg_tunnel_watchdog_enabled", if payload.tunnel_watchdog_enabled { "1" } else { "0" }),
-        ("bg_tunnel_watchdog_interval", tunnel_watchdog_interval_str.as_str()),
     ];
 
     for (k, v) in items {
@@ -237,101 +298,6 @@ pub async fn trigger_clean_now(
     ).await;
 
     Ok(Json(serde_json::json!({ "success": true, "deleted_count": affected })))
-}
-
-pub async fn get_tunnel_watchdog_disabled_apps(
-    State(state): State<AppState>,
-) -> Result<Json<Vec<String>>, (StatusCode, String)> {
-    let rows: Vec<(String,)> = sqlx::query_as(
-        "SELECT SUBSTR(key, 21) FROM settings WHERE key LIKE 'tunnel_watchdog_off_%' AND value = '1'"
-    )
-    .fetch_all(&state.db)
-    .await
-    .unwrap_or_default();
-
-    let disabled_ids: Vec<String> = rows.into_iter().map(|(id,)| id).collect();
-    Ok(Json(disabled_ids))
-}
-
-pub async fn toggle_app_tunnel_watchdog(
-    State(state): State<AppState>,
-    axum::extract::Path(app_id): axum::extract::Path<String>,
-) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
-    let key = format!("tunnel_watchdog_off_{}", app_id);
-    let current_status: Option<String> = sqlx::query_scalar("SELECT value FROM settings WHERE key = ?")
-        .bind(&key)
-        .fetch_optional(&state.db)
-        .await
-        .unwrap_or_default();
-
-    let new_disabled = match current_status.as_deref() {
-        Some("1") => {
-            let _ = sqlx::query("DELETE FROM settings WHERE key = ?").bind(&key).execute(&state.db).await;
-            false
-        },
-        _ => {
-            let _ = sqlx::query("INSERT INTO settings (key, value) VALUES (?, '1') ON CONFLICT(key) DO UPDATE SET value = '1'")
-                .bind(&key)
-                .execute(&state.db)
-                .await;
-            true
-        }
-    };
-
-    let log_msg = if new_disabled {
-        format!("'{}' tətbiqi üçün Cloudflare Tunel Watchdog nəzarəti DEAKTİV edildi.", app_id)
-    } else {
-        format!("'{}' tətbiqi üçün Cloudflare Tunel Watchdog nəzarəti AKTİV edildi.", app_id)
-    };
-
-    add_activity_log_pro(
-        &state.db,
-        &log_msg,
-        "info",
-        Some("Watchdog"),
-        Some("admin"),
-        Some(&app_id),
-        None
-    ).await;
-
-    Ok(Json(serde_json::json!({ "success": true, "disabled": new_disabled, "app_id": app_id })))
-}
-
-pub async fn trigger_tunnel_check_now(
-    State(state): State<AppState>,
-) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
-    let apps = sqlx::query_as::<_, crate::models::Application>(
-        "SELECT id, name, repo_url, branch, port, server_id, status, env_vars, build_pack_type, \
-         build_command, run_command, dockerfile_path, entrypoint, command, target, work_dir, \
-         privileged, memory_limit, cpu_limit, \
-         CAST(created_at AS TEXT) as created_at, CAST(updated_at AS TEXT) as updated_at, \
-         last_commit_hash, cloudflare_url, cf_worker_url, deploy_type, registry_image, \
-         auto_deploy_enabled, auto_deploy_interval, auto_deploy_timeout, \
-         CAST(last_auto_deploy_check AS TEXT) as last_auto_deploy_check \
-         FROM applications \
-         WHERE cloudflare_url IS NOT NULL AND cloudflare_url != ''"
-    ).fetch_all(&state.db).await.map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-
-    let count = apps.len();
-    let mut healed = 0;
-    for app in apps {
-        // Layihənin tunel watchdog-u deaktiv edilibsə yoxlamanı ötür
-        let is_disabled: Option<String> = sqlx::query_scalar("SELECT value FROM settings WHERE key = ?")
-            .bind(format!("tunnel_watchdog_off_{}", app.id))
-            .fetch_optional(&state.db)
-            .await
-            .unwrap_or_default();
-
-        if is_disabled.as_deref() == Some("1") {
-            continue;
-        }
-
-        if !crate::plugins::cloudflare::verify_and_heal_dual_tunnel(&state.db, &app).await {
-            healed += 1;
-        }
-    }
-
-    Ok(Json(serde_json::json!({ "success": true, "checked": count, "repaired": healed })))
 }
 
 
@@ -443,7 +409,10 @@ pub async fn trigger_system_update(
     State(state): State<AppState>,
     Json(payload): Json<UpdatePayload>
 ) -> Result<StatusCode, (StatusCode, String)> {
-    let version = payload.version;
+    let version = payload.version.trim().to_string();
+    if let Err(e) = crate::utils::validate_version_tag(&version) {
+        return Err((StatusCode::BAD_REQUEST, format!("Yolverilməz versiya formatı: {}", e)));
+    }
     let image = format!("ghcr.io/kral14/server-repo-rust:{}", version);
     
     let token_row: Option<(String,)> = sqlx::query_as("SELECT value FROM settings WHERE key = 'github_token'")

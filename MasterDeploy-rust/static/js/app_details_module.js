@@ -1,40 +1,75 @@
 // Server Stats fetching logic
 let serverStatsCache = {};
 
-async function fetchServerStats() {
-    const tabApps = document.getElementById('tab-applications');
-    if (!tabApps || !tabApps.classList.contains('active')) {
-        setTimeout(fetchServerStats, 10000);
-        return;
-    }
+let statsTimer = null;
+let statsFlight = null;
+let statsFailures = 0;
 
+function stopStatsCycle() {
+    clearTimeout(statsTimer);
+    statsTimer=null;
+    statsFlight?.controller.abort();
+    statsFlight=null;
+}
+function scheduleStatsCycle(delay=10000) {
+    clearTimeout(statsTimer);
+    if (!mdViewVisible('tab-applications')) return;
+    statsTimer=setTimeout(fetchServerStats,delay);
+}
+function fetchServerStats(){
+    if (!mdViewVisible('tab-applications')) return;
+    if (statsFlight) return statsFlight.promise;
+    clearTimeout(statsTimer);
+    const controller=new AbortController();
+    const flight={controller};
+    statsFlight=flight;
+    flight.promise=collectServerStats(controller).finally(()=>{
+        if(statsFlight!==flight)return;
+        statsFlight=null;
+        scheduleStatsCycle(Math.min(60000,10000 * 2**statsFailures));
+    });
+    return flight.promise;
+}
+async function collectServerStats(controller){
+    const {signal}=controller;
+    const timeout=setTimeout(()=>controller.abort(),20000);
+    let failed=false;
     try {
-        const res = await fetch('/api/servers');
-        if (!res.ok) throw new Error("Failed to fetch servers list");
-        const servers = await res.json();
-
-        await Promise.all(servers.map(async (server) => {
-            try {
-                const statsRes = await fetch(`/api/servers/${server.id}/stats`);
-                if (statsRes.ok) {
-                    const stats = await statsRes.json();
-                    serverStatsCache[server.id] = stats;
-                }
-            } catch (e) {
-                console.error(`Failed to fetch stats for server ${server.id}:`, e);
+        const res=await fetch('/api/servers');
+        if(!res.ok)throw Error('HTTP '+res.status);
+        const servers=await res.json();
+        if(!Array.isArray(servers))throw Error('Invalid server list');
+        const queue=servers.values();
+        async function worker(){
+            for(const server of queue){
+                if(signal.aborted || !mdViewVisible('tab-applications'))return;
+                try {
+                    const response=await fetch('/api/servers/'+encodeURIComponent(server.id)+'/stats',{signal});
+                    if(!response.ok)throw Error('HTTP '+response.status);
+                    const stats=await response.json();
+                    if(signal.aborted || !mdViewVisible('tab-applications'))return;
+                    serverStatsCache[server.id]=stats;
+                    updateStatsUI([server]);
+                }catch{failed=true}
             }
-        }));
-
-        updateStatsUI(servers);
-    } catch (e) {
-        console.error("Failed to fetch server stats in loop:", e);
+        }
+        await Promise.all(Array.from({length:Math.min(3,servers.length)},worker));
+    }catch{failed=true}
+    finally{
+        clearTimeout(timeout);
+        if(statsFlight?.controller===controller)
+            statsFailures=failed?Math.min(3,statsFailures+1):0;
     }
-
-    setTimeout(fetchServerStats, 10000);
 }
 
 function updateStatsUI(servers) {
     if (!Array.isArray(servers)) return;
+
+    const setTextIfChanged = (el, nextText) => {
+        if (el && el.textContent !== nextText) {
+            el.textContent = nextText;
+        }
+    };
 
     servers.forEach(server => {
         const stats = serverStatsCache[server.id];
@@ -43,7 +78,7 @@ function updateStatsUI(servers) {
         // Auto-update server status badge to connected if metrics respond
         const statusEl = document.getElementById(`status-${server.id}`);
         if (statusEl && (stats.total_ram_mb > 0 || stats.cores > 0)) {
-            statusEl.innerHTML = `Qoşulub ✅`;
+            setTextIfChanged(statusEl, 'Qoşulub ✅');
             statusEl.style.color = '#00e676';
             statusEl.style.background = 'rgba(0, 230, 118, 0.1)';
         }
@@ -51,13 +86,25 @@ function updateStatsUI(servers) {
         // Update CPU badge
         const cpuEl = document.getElementById(`srv-stats-cpu-${server.id}`);
         if (cpuEl) {
-            cpuEl.innerHTML = `CPU: <strong>${stats.cores} Nüvə</strong>`;
+            let cpuStrong = cpuEl.querySelector('strong');
+            if (!cpuStrong) {
+                cpuEl.textContent = 'CPU: ';
+                cpuStrong = document.createElement('strong');
+                cpuEl.appendChild(cpuStrong);
+            }
+            setTextIfChanged(cpuStrong, `${stats.cores} Nüvə`);
         }
 
         // Update RAM badge
         const ramEl = document.getElementById(`srv-stats-ram-${server.id}`);
         if (ramEl) {
-            ramEl.innerHTML = `RAM: <strong>${stats.used_ram_mb} / ${stats.total_ram_mb} MB</strong>`;
+            let ramStrong = ramEl.querySelector('strong');
+            if (!ramStrong) {
+                ramEl.textContent = 'RAM: ';
+                ramStrong = document.createElement('strong');
+                ramEl.appendChild(ramStrong);
+            }
+            setTextIfChanged(ramStrong, `${stats.used_ram_mb} / ${stats.total_ram_mb} MB`);
 
             const ramPercent = stats.used_ram_mb / stats.total_ram_mb;
             if (ramPercent > 0.85) {
@@ -69,33 +116,48 @@ function updateStatsUI(servers) {
             }
         }
 
-        // Update individual application badges under this server
+        // Update individual application badges scoped to this server group
         const srvGroup = document.querySelector(`.server-group[data-server-id="${server.id}"]`);
         if (srvGroup) {
-            const badges = srvGroup.querySelectorAll(`.app-load-badge`);
+            const containers = stats.containers && typeof stats.containers === 'object' ? stats.containers : null;
+            const badges = srvGroup.querySelectorAll('.app-load-badge');
             badges.forEach(badge => {
-                badge.innerHTML = `
-                    <span class="metric-chip cpu-chip"><span class="metric-tag">CPU</span><strong class="metric-num">0%</strong></span>
-                    <span class="metric-chip ram-chip"><span class="metric-tag">RAM</span><strong class="metric-num">0 MB</strong></span>
-                `;
+                const appName = badge.getAttribute('data-app-name');
+                const cstats = containers && appName && Object.prototype.hasOwnProperty.call(containers, appName)
+                    ? containers[appName]
+                    : null;
+                const cpuStr = (cstats && cstats.cpu) ? String(cstats.cpu) : '0%';
+                const memStr = (cstats && cstats.memory) ? String(cstats.memory) : '0 MB';
+
+                let cpuNum = badge.querySelector('.cpu-chip .metric-num');
+                let ramNum = badge.querySelector('.ram-chip .metric-num');
+
+                if (!cpuNum || !ramNum) {
+                    const cpuChip = document.createElement('span');
+                    cpuChip.className = 'metric-chip cpu-chip';
+                    const cpuTag = document.createElement('span');
+                    cpuTag.className = 'metric-tag';
+                    cpuTag.textContent = 'CPU';
+                    cpuNum = document.createElement('strong');
+                    cpuNum.className = 'metric-num';
+                    cpuChip.append(cpuTag, cpuNum);
+
+                    const ramChip = document.createElement('span');
+                    ramChip.className = 'metric-chip ram-chip';
+                    const ramTag = document.createElement('span');
+                    ramTag.className = 'metric-tag';
+                    ramTag.textContent = 'RAM';
+                    ramNum = document.createElement('strong');
+                    ramNum.className = 'metric-num';
+                    ramChip.append(ramTag, ramNum);
+
+                    badge.replaceChildren(cpuChip, ramChip);
+                }
+
+                setTextIfChanged(cpuNum, cpuStr);
+                setTextIfChanged(ramNum, memStr);
             });
         }
-
-        if (stats.containers) {
-            Object.keys(stats.containers).forEach(appName => {
-                const cstats = stats.containers[appName];
-                const badges = document.querySelectorAll(`.app-load-badge[data-app-name="${appName}"]`);
-                badges.forEach(badge => {
-                    const cpuStr = cstats.cpu || '0%';
-                    const memStr = cstats.memory || '0 MB';
-                    badge.innerHTML = `
-                        <span class="metric-chip cpu-chip"><span class="metric-tag">CPU</span><strong class="metric-num">${cpuStr}</strong></span>
-                        <span class="metric-chip ram-chip"><span class="metric-tag">RAM</span><strong class="metric-num">${memStr}</strong></span>
-                    `;
-                });
-            });
-        }
-
     });
 }
 
@@ -111,8 +173,16 @@ function toggleAccordion(contentId, headerElement) {
     const content = document.getElementById(contentId);
     const icon = headerElement.querySelector('.accordion-icon');
 
+    if (!content) return;
+
     // Check if the clicked one is currently closed
     const isClosed = content.style.display === 'none';
+
+    // Keep the accessibility state aligned with the visible panels.
+    document.querySelectorAll('.accordion-header[aria-expanded]').forEach(el => {
+        el.setAttribute('aria-expanded', 'false');
+    });
+    headerElement.setAttribute('aria-expanded', String(isClosed));
 
     // Close all accordions first
     document.querySelectorAll('.accordion-content').forEach(el => {
@@ -120,7 +190,8 @@ function toggleAccordion(contentId, headerElement) {
     });
     document.querySelectorAll('.accordion-icon').forEach(el => {
         if (el.classList.contains('toggle-text-btn')) {
-            el.innerText = 'Göstər';
+            el.setAttribute('data-i18n', 'core.1');
+            el.innerText = window.mdI18n ? window.mdI18n.t('core.1') : 'Göstər';
             el.style.background = 'rgba(255,255,255,0.1)';
         } else {
             el.style.transform = 'rotate(0deg)';
@@ -131,7 +202,8 @@ function toggleAccordion(contentId, headerElement) {
     if (isClosed) {
         content.style.display = 'flex';
         if (icon.classList.contains('toggle-text-btn')) {
-            icon.innerText = 'Gizlət';
+            icon.setAttribute('data-i18n', 'core.2');
+            icon.innerText = window.mdI18n ? window.mdI18n.t('core.2') : 'Gizlət';
             icon.style.background = 'var(--accent-color)';
         } else {
             icon.style.transform = 'rotate(180deg)';
@@ -241,8 +313,10 @@ async function updateServerStatsAdvisor(selectId, advisorDivId, memInputId, cpuI
     }
 }
 let runtimeLogTimeout = null;
+let runtimeLogSeq = 0;
 
 function stopRuntimeLogPolling() {
+    runtimeLogSeq++;
     if (runtimeLogTimeout) {
         clearTimeout(runtimeLogTimeout);
         runtimeLogTimeout = null;
@@ -250,13 +324,20 @@ function stopRuntimeLogPolling() {
 }
 
 async function fetchRuntimeLogs(appId) {
+    if (!mdViewVisible('live-content')) return;
+    const seq = ++runtimeLogSeq;
     try {
         const res = await fetch(`/api/runtime-logs/${appId}`);
         if (res.ok) {
             const logs = await res.json();
+            if (seq !== runtimeLogSeq || appId !== currentAppId) return;
             const liveTerminal = document.getElementById('live-terminal-body');
             const isNearBottom = liveTerminal.innerHTML === '' || liveTerminal.scrollHeight - liveTerminal.scrollTop <= liveTerminal.clientHeight + 50;
-            liveTerminal.innerHTML = formatLogsToHtml(logs);
+            const markup=formatLogsToHtml(logs);
+            if(liveTerminal._lastRuntime!==markup || !liveTerminal.hasChildNodes()){
+                liveTerminal.innerHTML=markup;
+                liveTerminal._lastRuntime=markup;
+            }
             if (isNearBottom) {
                 liveTerminal.scrollTop = liveTerminal.scrollHeight;
             }
@@ -265,6 +346,7 @@ async function fetchRuntimeLogs(appId) {
         console.error("Error fetching runtime logs:", e);
     }
 
+    if (seq !== runtimeLogSeq) return;
     // Schedule next run only if polling is still active and it matches the current app
     const content = document.getElementById('live-content');
     if (content && (content.style.display === 'flex' || content.style.display === 'block') && appId === currentAppId) {
@@ -344,12 +426,290 @@ let currentAppId = null;
 
 let currentAppDetailsId = null;
 let currentAppDetailsName = null;
+let currentAppDetailsRequestSeq = 0;
+let appDetailsAbortController = null;
+let runtimeStatusPollTimer = null;
 
+const APP_STATUS_I18N = {
+    az: {
+        checking: 'Yoxlanılır...',
+        fresh: 'Təzə',
+        stale: 'Köhnəlmiş',
+        unreachable: 'Əlaqə xətası',
+        busy: 'Məşğuldur (təxirə salındı)',
+        unknown: 'Yoxlanılmayıb',
+        last_checked: 'Son yoxlama',
+        never: 'hələ yoxlanılmayıb',
+        refresh: 'Statusu Yenilə',
+        refreshing: 'Yoxlanılır...',
+        unreachable_title: '⚠️ Serverlə əlaqə xətası — son məlum status göstərilir (tətbiq dayandırılmış sayılmır)',
+        backoff_until: 'Növbəti avtomatik cəhd'
+    },
+    en: {
+        checking: 'Checking...',
+        fresh: 'Fresh',
+        stale: 'Stale',
+        unreachable: 'Unreachable',
+        busy: 'Busy (deferred)',
+        unknown: 'Unknown',
+        last_checked: 'Last check',
+        never: 'not checked yet',
+        refresh: 'Refresh Status',
+        refreshing: 'Checking...',
+        unreachable_title: '⚠️ Server unreachable — showing last known status (app is not marked stopped)',
+        backoff_until: 'Next automatic retry'
+    },
+    tr: {
+        checking: 'Kontrol ediliyor...',
+        fresh: 'Güncel',
+        stale: 'Eskimiş',
+        unreachable: 'Bağlantı hatası',
+        busy: 'Meşgul (ertelendi)',
+        unknown: 'Kontrol edilmedi',
+        last_checked: 'Son kontrol',
+        never: 'henüz kontrol edilmedi',
+        refresh: 'Durumu Yenile',
+        refreshing: 'Kontrol ediliyor...',
+        unreachable_title: '⚠️ Sunucu erişilemiyor — son bilinen durum gösteriliyor',
+        backoff_until: 'Sonraki otomatik deneme'
+    },
+    ru: {
+        checking: 'Проверка...',
+        fresh: 'Актуально',
+        stale: 'Устарело',
+        unreachable: 'Нет связи',
+        busy: 'Занято (отложено)',
+        unknown: 'Не проверялось',
+        last_checked: 'Последняя проверка',
+        never: 'ещё не проверялось',
+        refresh: 'Обновить статус',
+        refreshing: 'Проверка...',
+        unreachable_title: '⚠️ Сервер недоступен — показан последний известный статус',
+        backoff_until: 'Следующая авто-попытка'
+    }
+};
+
+function getAppStatusDict() {
+    const lang = (localStorage.getItem('md_lang') || 'az').toLowerCase();
+    return APP_STATUS_I18N[lang] || APP_STATUS_I18N.az;
+}
+
+function formatRuntimeTimestamp(ts) {
+    if (!ts) return null;
+    const norm = ts.includes('T') ? ts : ts.trim().replace(' ', 'T') + 'Z';
+    const d = new Date(norm);
+    if (isNaN(d.getTime())) return ts;
+    return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+}
+
+function stopRuntimeStatusPolling() {
+    if (runtimeStatusPollTimer) {
+        clearTimeout(runtimeStatusPollTimer);
+        runtimeStatusPollTimer = null;
+    }
+}
+
+function renderRuntimeStatusState(app) {
+    const dict = getAppStatusDict();
+    const statusColors = {
+        'running': '#00e676', 'success': '#00e676',
+        'failed': '#ff1744', 'deploying': '#38bdf8',
+        'building': '#00d2ff', 'queued': '#f59e0b',
+        'cancelled': '#ff9800', 'idle': '#9aa0a6',
+        'stopped': '#757575'
+    };
+    const sc = statusColors[app.status] || '#9aa0a6';
+    const statBadge = document.getElementById('detail-app-status');
+    if (statBadge) {
+        statBadge.innerText = (app.status || '').toUpperCase();
+        statBadge.style.color = sc;
+        statBadge.style.background = sc + '20';
+        statBadge.style.border = `1px solid ${sc}50`;
+    }
+
+    const freshness = app.runtime_freshness || (app.status_checking ? 'checking' : 'unknown');
+    const freshBadge = document.getElementById('detail-runtime-freshness-badge');
+    if (freshBadge) {
+        const freshMap = {
+            checking: { color: '#38bdf8', label: dict.checking },
+            fresh: { color: '#00e676', label: dict.fresh },
+            stale: { color: '#fbbf24', label: dict.stale },
+            unreachable: { color: '#f59e0b', label: dict.unreachable },
+            busy: { color: '#fb923c', label: dict.busy },
+            unknown: { color: '#94a3b8', label: dict.unknown }
+        };
+        const cfg = freshMap[freshness] || freshMap.unknown;
+        freshBadge.style.display = 'inline-flex';
+        freshBadge.setAttribute('data-freshness', freshness);
+        freshBadge.innerText = cfg.label;
+        freshBadge.style.color = cfg.color;
+        freshBadge.style.background = cfg.color + '1a';
+        freshBadge.style.border = `1px solid ${cfg.color}55`;
+    }
+
+    const lastEl = document.getElementById('detail-runtime-last-checked');
+    if (lastEl) {
+        const formatted = formatRuntimeTimestamp(app.runtime_checked_at);
+        lastEl.innerText = `${dict.last_checked}: ${formatted || dict.never}`;
+    }
+
+    const errBanner = document.getElementById('detail-runtime-error-banner');
+    const errTitle = document.getElementById('detail-runtime-error-title');
+    const errMsg = document.getElementById('detail-runtime-error-msg');
+    const isUnreachable = app.runtime_status === 'unreachable' || freshness === 'unreachable';
+    if (errBanner) {
+        if (isUnreachable) {
+            errBanner.style.display = 'flex';
+            if (errTitle) errTitle.innerText = dict.unreachable_title;
+            if (errMsg) {
+                const retryTxt = app.probe_backoff_until
+                    ? ` (${dict.backoff_until}: ${formatRuntimeTimestamp(app.probe_backoff_until)})`
+                    : '';
+                errMsg.innerText = `${app.runtime_error || dict.unreachable}${retryTxt}`;
+            }
+        } else {
+            errBanner.style.display = 'none';
+            if (errMsg) errMsg.innerText = '';
+        }
+    }
+
+    const refBtn = document.getElementById('btn-refresh-app-status');
+    const refText = document.getElementById('btn-refresh-app-status-text');
+    if (refBtn && refText) {
+        const busy = Boolean(app.status_checking);
+        refBtn.disabled = busy;
+        refText.innerText = busy ? dict.refreshing : dict.refresh;
+    }
+}
+
+function scheduleRuntimeStatusPoll(appId, reqSeq, attempt = 0) {
+    stopRuntimeStatusPolling();
+    if (attempt >= 15 || reqSeq !== currentAppDetailsRequestSeq || currentAppDetailsId !== appId) {
+        return;
+    }
+    clearTimeout(runtimeStatusPollTimer);
+    runtimeStatusPollTimer = setTimeout(async () => {
+        if(!mdViewVisible('tab-app-details'))return;
+        if (reqSeq !== currentAppDetailsRequestSeq || currentAppDetailsId !== appId) {
+            return;
+        }
+        try {
+            const res = await fetch(`/api/applications/${appId}`, { headers: { 'Cache-Control': 'no-cache' } });
+            if (reqSeq !== currentAppDetailsRequestSeq || currentAppDetailsId !== appId) {
+                return;
+            }
+            if (!res.ok) return;
+            const latest = await res.json();
+            if (reqSeq !== currentAppDetailsRequestSeq || currentAppDetailsId !== appId) {
+                return;
+            }
+            renderRuntimeStatusState(latest);
+            if (latest.status_checking) {
+                scheduleRuntimeStatusPoll(appId, reqSeq, attempt + 1);
+            }
+        } catch (e) {
+            if (e.name !== 'AbortError') console.warn('Runtime status poll error:', e);
+        }
+    }, 650);
+}
+
+async function refreshAppRuntimeStatus() {
+    if (!currentAppDetailsId) return;
+    const targetAppId = currentAppDetailsId;
+    const reqSeq = currentAppDetailsRequestSeq;
+    const dict = getAppStatusDict();
+    const refBtn = document.getElementById('btn-refresh-app-status');
+    const refText = document.getElementById('btn-refresh-app-status-text');
+    if (refBtn) refBtn.disabled = true;
+    if (refText) refText.innerText = dict.refreshing;
+
+    try {
+        const res = await fetch(`/api/applications/${targetAppId}/refresh-status`, {
+            method: 'POST',
+            headers: { 'X-MD-CSRF': '1', 'Cache-Control': 'no-cache' }
+        });
+        if (reqSeq !== currentAppDetailsRequestSeq || currentAppDetailsId !== targetAppId) {
+            return;
+        }
+        if (res.ok) {
+            const updated = await res.json();
+            if (reqSeq !== currentAppDetailsRequestSeq || currentAppDetailsId !== targetAppId) {
+                return;
+            }
+            renderRuntimeStatusState(updated);
+            if (typeof loadApplications === 'function') loadApplications();
+        }
+    } catch (e) {
+        console.error('refreshAppRuntimeStatus error', e);
+    } finally {
+        if (reqSeq === currentAppDetailsRequestSeq && currentAppDetailsId === targetAppId) {
+            if (refBtn) refBtn.disabled = false;
+            if (refText && refText.innerText === dict.refreshing) {
+                refText.innerText = dict.refresh;
+            }
+        }
+    }
+}
+
+function setDetailsLoading(message) {
+    const panel = document.getElementById('tab-app-details');
+    if (!panel) return;
+    let notice = panel.querySelector('.md-project-status');
+    if (!message) {
+        notice?.remove();
+        panel.inert = false;
+        panel.removeAttribute('aria-busy');
+        panel.style.visibility = '';
+        return;
+    }
+    delete panel.dataset.renderedProject;
+    panel.inert = true;
+    panel.setAttribute('aria-busy','true');
+    panel.style.visibility = 'hidden';
+    if (!notice) {
+        notice = document.createElement('div');
+        notice.className = 'md-project-status';
+        notice.style.cssText = 'visibility:visible;position:absolute;inset:0;display:grid;place-items:center;pointer-events:none;color:var(--text-secondary)';
+        panel.prepend(notice);
+    }
+    notice.textContent = message;
+}
 async function openAppDetails(appId, autoSwitchToOverview = true) {
+    const changed = document.getElementById('tab-app-details')?.dataset.renderedProject !== appId;
+    if (changed && settingsDirty()) {
+        if (settingsEditor.busy || !confirm(settingsEditor.root.firstElementChild.words[6]+' — '+settingsEditor.root.firstElementChild.words[5]+'?')) return;
+        settingsEditor=null;
+    }
+    if (changed) {
+        if (typeof stopLogPolling === 'function') stopLogPolling();
+        stopRuntimeLogPolling();
+        if (typeof stopOverviewDeploymentsPolling === 'function') stopOverviewDeploymentsPolling();
+        currentSettingsRequestSeq++;
+        currentSettingsAppId = null;
+        currentAppDetailsName = '';
+        setDetailsLoading('Layihə yüklənir…');
+        for (const id of ['terminal-body','live-terminal-body','log-deployment-selector','overview-deployments-list']) {
+            document.getElementById(id)?.replaceChildren();
+        }
+    }
     console.time("[TIMER] openAppDetails TOTAL");
     console.log("[DEBUG] openAppDetails started for App:", appId);
-    localStorage.setItem('active_app_id', appId);
+    stopRuntimeStatusPolling();
+    if (appDetailsAbortController) {
+        try { appDetailsAbortController.abort(); } catch (_) {}
+    }
+    const controller = new AbortController();
+    appDetailsAbortController = controller;
+    const reqSeq = ++currentAppDetailsRequestSeq;
+
+    if (sessionStorage.getItem('active_app_id') !== appId) {
+        sessionStorage.removeItem('md.project.view');
+        sessionStorage.setItem('active_app_subtab', 'overview');
+    }
+    sessionStorage.setItem('active_app_id', appId);
     currentAppDetailsId = appId;
+    const gatewayPanel = document.getElementById('gateway-panel');
+    if (gatewayPanel) gatewayPanel.open = false;
     try {
         // First, ensure app-details tab HTML is loaded and switched into view
         if (typeof switchTab === 'function') {
@@ -357,26 +717,38 @@ async function openAppDetails(appId, autoSwitchToOverview = true) {
         } else if (typeof ensureTabLoaded === 'function') {
             await ensureTabLoaded('app-details');
         }
-
-        console.time("[FETCH] Application Details");
-        const res = await fetch(`/api/applications/${appId}`);
-        console.timeEnd("[FETCH] Application Details");
-        
-        if (!res.ok) {
-            localStorage.removeItem('active_app_id');
-            currentAppDetailsId = null;
-            if (typeof showToast === 'function') {
-                showToast('Bu layihə bazada tapılmadı və ya silinib.', 'warning');
-            }
-            if (typeof closeModal === 'function') {
-                closeModal('win-app-details');
-            }
-            if (typeof openDesktopWindow === 'function') {
-                openDesktopWindow('applications');
-            }
+        if (reqSeq !== currentAppDetailsRequestSeq || currentAppDetailsId !== appId) {
             return;
         }
+
+        if (!document.getElementById('tab-app-details') || sessionStorage.getItem('active_tab') !== 'app-details') return;
+        if (changed) setDetailsLoading('Layihə yüklənir…');
+        console.time("[FETCH] Application Details");
+        const res = await fetch(`/api/applications/${appId}`, {
+            signal: controller.signal,
+            headers: { 'Cache-Control': 'no-cache' }
+        });
+        console.timeEnd("[FETCH] Application Details");
+        if (reqSeq !== currentAppDetailsRequestSeq || currentAppDetailsId !== appId) {
+            return;
+        }
+
+        if (sessionStorage.getItem('active_tab') !== 'app-details') return;
+        if (res.status === 404) {
+            sessionStorage.removeItem('active_app_id');
+            sessionStorage.removeItem('active_app_subtab');
+            sessionStorage.removeItem('md.project.view');
+            currentAppDetailsId = null;
+            if (typeof showToast === 'function') showToast('Layihə tapılmadı.', 'warning');
+            await switchTab('applications');
+            return;
+        }
+        if (!res.ok) throw Error('HTTP ' + res.status);
         const app = await res.json();
+        if (reqSeq !== currentAppDetailsRequestSeq || currentAppDetailsId !== appId) {
+            return;
+        }
+        if (app.id !== appId) throw Error('Project ID mismatch');
         currentAppDetailsName = app.name;
 
         const setSafeText = (id, val) => {
@@ -384,52 +756,34 @@ async function openAppDetails(appId, autoSwitchToOverview = true) {
             if (el) el.innerText = val != null ? val : '-';
         };
 
-        // Populate Header
+        // Populate Header + Runtime Freshness
         setSafeText('detail-app-name', app.name);
-
-        const statusColors = {
-            'running': '#00e676', 'success': '#00e676',
-            'failed': '#ff1744', 'deploying': '#00d2ff',
-            'building': '#00d2ff', 'cancelled': '#ff9800', 'idle': '#9aa0a6',
-            'stopped': '#757575'
-        };
-        const sc = statusColors[app.status] || '#9aa0a6';
-        const statBadge = document.getElementById('detail-app-status');
-        if (statBadge) {
-            statBadge.innerText = (app.status || '').toUpperCase();
-            statBadge.style.color = sc;
-            statBadge.style.background = sc + '20'; // transparent background
-            statBadge.style.border = `1px solid ${sc}50`;
-        }
-
-        // Check if there is an IP we can use to generate the link
-        let serverIp = 'localhost';
-        try {
-            console.time("[FETCH] Server Details");
-            const srvRes = await fetch(`/api/servers/${app.server_id}`);
-            if (srvRes.ok) {
-                const srv = await srvRes.json();
-                serverIp = srv.ip;
-                setSafeText('detail-overview-server', srv.name + ' (' + srv.ip + ')');
-            } else {
-                setSafeText('detail-overview-server', app.server_id);
+        const appLabel = document.getElementById('detail-app-name');
+        if (appLabel && typeof showProjectLinks === 'function') {
+            let linkAction = document.getElementById('detail-link-action');
+            if (!linkAction) {
+                linkAction = document.createElement('button');
+                linkAction.id = 'detail-link-action';
+                linkAction.type = 'button';
+                linkAction.className = 'btn btn-secondary';
+                linkAction.textContent = 'Link yarat / aç';
+                linkAction.style.cssText = 'font-size:.78rem;padding:4px 9px';
+                appLabel.after(linkAction);
             }
-            console.timeEnd("[FETCH] Server Details");
-        } catch (e) {
-            console.timeEnd("[FETCH] Server Details");
-            setSafeText('detail-overview-server', app.server_id);
+            linkAction.onclick = () => showProjectLinks(appId);
         }
+        renderRuntimeStatusState(app);
 
-        const resolvedIp = (serverIp === 'local' || serverIp === 'localhost') ? 'localhost' : serverIp;
-        const appUrl = app.cf_worker_url ? app.cf_worker_url : `http://${resolvedIp}:${app.port}`;
-        setSafeText('detail-app-url', appUrl);
-        const linkEl = document.getElementById('detail-app-link');
-        if (linkEl) linkEl.href = appUrl;
-
-        // Populate Overview
+        // Overview + Settings dərhal əldə olunmuş `app` obyekti ilə doldurulur (2-ci fetch yoxdur!)
         setSafeText('detail-overview-repo', app.repo_url);
         setSafeText('detail-overview-branch', app.branch);
         setSafeText('detail-overview-port', app.port);
+
+        const quickAppUrl = "…";
+        setSafeText('detail-app-url', quickAppUrl);
+        const linkEl = document.getElementById('detail-app-link');
+        if (linkEl) linkEl.removeAttribute('href');
+        setSafeText('detail-overview-server', app.server_id);
 
         // Populate Auto-Deploy Overview
         const adToggleEl = document.getElementById('overview-autodeploy-toggle');
@@ -441,7 +795,7 @@ async function openAppDetails(appId, autoSwitchToOverview = true) {
             if (app.auto_deploy_enabled === 1) {
                 adStatusEl.innerHTML = '<span style="color: #00e676; display: inline-flex; align-items: center; gap: 4px;"><span style="width:7px;height:7px;border-radius:50%;background:#00e676;display:inline-block;"></span> Aktivdir</span>';
             } else {
-                adStatusEl.innerHTML = '<span style="color: #94a3b8; display: inline-flex; align-items: center; gap: 4px;"><span style="width:7px;height:7px;border-radius:50%;background:#64748b;display:inline-block;"></span> Sönülüdür ⚪</span>';
+                adStatusEl.innerHTML = '<span style="color: #94a3b8; display: inline-flex; align-items: center; gap: 5px;"><span style="width:6px;height:6px;border-radius:50%;background:#64748b;display:inline-block;"></span> Sönülüdür</span>';
             }
         }
         const adIntervalEl = document.getElementById('detail-overview-autodeploy-interval');
@@ -458,55 +812,98 @@ async function openAppDetails(appId, autoSwitchToOverview = true) {
             adLastEl.innerText = app.last_auto_deploy_check ? app.last_auto_deploy_check : 'Hələ yoxlanılmayıb';
         }
 
-        // Populate Settings inputs using existing function but bypassing modal
+        // Artıq çəkilmiş `app` obyektini ötürürük — əlavə GET /api/applications/:id sorğusu atmır
         console.time("[CALL] openAppSettings");
         if (typeof openAppSettings === 'function') {
-            openAppSettings(appId, false); // false = don't show modal
+            if(settingsEditor?.app.id!==appId || !settingsDirty()) await openAppSettings(appId, false, app);
+            if (reqSeq !== currentAppDetailsRequestSeq) return;
         }
         console.timeEnd("[CALL] openAppSettings");
 
-        // Pending redeploy bayrağını yoxla
         if (typeof markRedeployPending === 'function') {
             const hasPending = localStorage.getItem(`pending_redeploy_${appId}`) === 'true';
             markRedeployPending(hasPending);
         }
 
-        // Deployments tarixçəsini yüklə
-        console.time("[CALL] loadAppDeployments");
-        if (typeof loadAppDeployments === 'function') {
+        const panel = document.getElementById('tab-app-details');
+        if (panel) panel.dataset.renderedProject = appId;
+        setDetailsLoading('');
+        if (!autoSwitchToOverview && typeof loadAppDeployments === 'function') {
             loadAppDeployments(appId);
         }
-        console.timeEnd("[CALL] loadAppDeployments");
 
         if (autoSwitchToOverview && typeof switchAppTab === 'function') {
             switchAppTab('overview');
         }
 
-        // Re-render Lucide icons (some may be inside hidden sections)
         if (typeof lucide !== 'undefined') lucide.createIcons();
 
+        // Fon status yoxlaması gedirsə qısa polling ilə yenilə
+        if (app.status_checking) {
+            scheduleRuntimeStatusPoll(appId, reqSeq, 0);
+        }
+
+        // Server detalını arxada çəkib Link və Server adını yenilə (race guard ilə)
+        fetch(`/api/servers/${app.server_id}`, { signal: controller.signal })
+            .then(async (srvRes) => {
+                if (reqSeq !== currentAppDetailsRequestSeq || currentAppDetailsId !== appId) return;
+                if (!srvRes.ok) return;
+                const srv = await srvRes.json();
+                if (reqSeq !== currentAppDetailsRequestSeq || currentAppDetailsId !== appId) return;
+                const serverIp = srv.ip || 'localhost';
+                setSafeText('detail-overview-server', srv.name + ' (' + serverIp + ')');
+                const resolvedIp = (serverIp === 'local' || serverIp === 'localhost') ? 'localhost' : serverIp;
+                const appUrl = `http://${resolvedIp}:${app.port}`;
+                setSafeText('detail-app-url', appUrl);
+                if (linkEl) linkEl.href = appUrl;
+            })
+            .catch((err) => {
+                if (err.name !== 'AbortError') {
+                    console.warn('Server details fetch error:', err);
+                }
+            });
+
     } catch (e) {
-        console.error("openAppDetails error", e);
+        if (e.name !== 'AbortError') {
+            if (reqSeq !== currentAppDetailsRequestSeq) return;
+            if (changed) {
+                setDetailsLoading('Layihə yüklənmədi. Bağlantını yoxlayın.');
+                const panel = document.getElementById('tab-app-details');
+                const notice = panel?.querySelector('.md-project-status');
+                if (notice) {
+                    panel.inert = false;
+                    panel.removeAttribute('aria-busy');
+                    notice.style.cssText = 'visibility:visible;display:flex;align-items:center;gap:12px;flex-wrap:wrap';
+                    const retry = document.createElement('button');
+                    retry.type = 'button';
+                    retry.className = 'btn btn-secondary';
+                    retry.textContent = 'Yenidən yoxla';
+                    retry.onclick = () => resumeProject(appId);
+                    notice.append(retry);
+                }
+            }
+            console.error("openAppDetails error", e);
+        }
     }
     console.timeEnd("[TIMER] openAppDetails TOTAL");
 }
 
 function switchAppTab(tabId) {
-    localStorage.setItem('active_app_subtab', tabId);
-    // Hide all subtab contents
-    document.querySelectorAll('.subtab-content').forEach(el => el.style.display = 'none');
-    // Remove active class from subtab buttons
-    document.querySelectorAll('.subtab-btn').forEach(el => el.classList.remove('active'));
+    if (!['overview', 'settings', 'logs'].includes(tabId)) tabId = 'overview';
+    sessionStorage.setItem('active_app_subtab', tabId);
+    if(typeof recordView==='function' && sessionStorage.getItem('active_tab')==='app-details')
+        recordView('app-details',tabId);
 
-    // Show selected subtab (logs tab flex layout tələb edir)
-    const selectedContent = document.getElementById(`subtab-${tabId}`);
-    if (selectedContent) {
-        selectedContent.style.display = tabId === 'logs' ? 'flex' : 'block';
-    }
-
-    // Set active button
-    const selectedBtn = document.querySelector(`.subtab-btn[data-subtab="${tabId}"]`);
-    if (selectedBtn) selectedBtn.classList.add('active');
+    // The compact overview uses .active for its flex layout. Keep it in sync
+    // with inline visibility, which is also read by deployment polling.
+    document.querySelectorAll('#tab-app-details .subtab-content').forEach(panel => {
+        const selected = panel.id === 'subtab-' + tabId;
+        panel.classList.toggle('active', selected);
+        panel.style.display = selected ? (tabId === 'logs' ? 'flex' : 'block') : 'none';
+    });
+    document.querySelectorAll('#tab-app-details .subtab-btn').forEach(button => {
+        button.classList.toggle('active', button.dataset.subtab === tabId);
+    });
 
     // Handle specific tab actions
     if (tabId === 'logs' && currentAppDetailsId) {
@@ -638,18 +1035,27 @@ document.addEventListener('click', function(e) {
 // ============================================================
 
 let currentSettingsAppId = null;
+let currentSettingsRequestSeq = 0;
 
-
-async function openAppSettings(appId, showModalBool = true) {
+async function openAppSettings(appId, showModalBool = true, preloadedApp = null) {
     console.time("  -> openAppSettings TOTAL");
+    const reqSeq = ++currentSettingsRequestSeq;
     currentSettingsAppId = appId;
     try {
-        console.time("  -> [FETCH] openAppSettings application");
-        const res = await fetch(`/api/applications/${appId}`);
-        console.timeEnd("  -> [FETCH] openAppSettings application");
-        
-        if (!res.ok) { alert('Layihə məlumatları yüklənmədi.'); return; }
-        const app = await res.json();
+        let app = preloadedApp;
+        if (!app || app.id !== appId) {
+            console.time("  -> [FETCH] openAppSettings application");
+            const res = await fetch(`/api/applications/${appId}`);
+            console.timeEnd("  -> [FETCH] openAppSettings application");
+            if (reqSeq !== currentSettingsRequestSeq || currentSettingsAppId !== appId) {
+                return;
+            }
+            if (!res.ok) { alert('Layihə məlumatları yüklənmədi.'); return; }
+            app = await res.json();
+            if (reqSeq !== currentSettingsRequestSeq || currentSettingsAppId !== appId) {
+                return;
+            }
+        }
 
         if (githubToken && gitHubRepos.length === 0) {
             console.time("  -> [CALL] loadGithubRepos");
@@ -686,8 +1092,6 @@ async function openAppSettings(appId, showModalBool = true) {
         if (workDirEl) workDirEl.value = app.work_dir || '';
         document.getElementById('settings-memory-limit').value = app.memory_limit || '';
         document.getElementById('settings-cpu-limit').value = app.cpu_limit || '';
-        const cfWorkerUrlEl = document.getElementById('settings-cf-worker-url');
-        if (cfWorkerUrlEl) cfWorkerUrlEl.value = app.cf_worker_url || '';
 
         const depType = app.deploy_type || 'git';
         const regImg = app.registry_image || '';
@@ -705,7 +1109,9 @@ async function openAppSettings(appId, showModalBool = true) {
             autoEnabledEl.checked = app.auto_deploy_enabled === 1;
             const badge = document.getElementById('settings-autodeploy-badge');
             if (badge) {
-                badge.innerText = autoEnabledEl.checked ? 'Aktivdir' : 'Sönülüdür';
+                const statusKey = autoEnabledEl.checked ? 'appSettings.autoEnabled' : 'appSettings.autoDisabled';
+                badge.dataset.i18n = statusKey;
+                badge.innerText = window.mdI18n?.t(statusKey) ?? (autoEnabledEl.checked ? 'Aktivdir' : 'Sönülüdür');
                 badge.style.color = autoEnabledEl.checked ? '#38bdf8' : '#94a3b8';
                 badge.style.background = autoEnabledEl.checked ? 'rgba(56, 189, 248, 0.15)' : 'rgba(148, 163, 184, 0.15)';
             }
@@ -721,9 +1127,11 @@ async function openAppSettings(appId, showModalBool = true) {
 
         const bpt = app.build_pack_type || 'dockerfile';
         settingsSelectBuild(bpt);
+        initSettingsV2(app);
 
         if (showModalBool) showModal('app-settings-modal');
     } catch (e) {
+        if (preloadedApp) throw e;
         console.error('openAppSettings error', e);
     }
     console.timeEnd("  -> openAppSettings TOTAL");
@@ -734,34 +1142,29 @@ function settingsSelectBuild(type) {
     const dfBtn = document.getElementById('settings-df-btn');
     const bpFields = document.getElementById('settings-bp-fields');
     const dfFields = document.getElementById('settings-df-fields');
+    const isBp = type === 'buildpack';
 
-    if (type === 'buildpack') {
-        bpBtn.style.background = 'rgba(0,210,255,0.15)';
-        bpBtn.style.color = 'var(--accent-color)';
-        bpBtn.style.borderColor = 'var(--accent-color)';
-        dfBtn.style.background = 'transparent';
-        dfBtn.style.color = 'var(--text-secondary)';
-        dfBtn.style.borderColor = 'var(--card-border)';
-        bpFields.style.display = 'block';
-        dfFields.style.display = 'none';
-    } else {
-        dfBtn.style.background = 'rgba(0,210,255,0.15)';
-        dfBtn.style.color = 'var(--accent-color)';
-        dfBtn.style.borderColor = 'var(--accent-color)';
-        bpBtn.style.background = 'transparent';
-        bpBtn.style.color = 'var(--text-secondary)';
-        bpBtn.style.borderColor = 'var(--card-border)';
-        bpFields.style.display = 'none';
-        dfFields.style.display = 'block';
+    if (bpBtn) {
+        bpBtn.classList.toggle('active', isBp);
+        bpBtn.setAttribute('aria-pressed', String(isBp));
+        bpBtn.removeAttribute('style');
     }
+    if (dfBtn) {
+        dfBtn.classList.toggle('active', !isBp);
+        dfBtn.setAttribute('aria-pressed', String(!isBp));
+        dfBtn.removeAttribute('style');
+    }
+    if (bpFields) bpFields.style.display = isBp ? '' : 'none';
+    if (dfFields) dfFields.style.display = isBp ? 'none' : '';
     settingsCurrentBuildType = type;
 }
 
 let settingsCurrentBuildType = 'dockerfile';
 
 function buildSettingsPayload() {
+    const isImage = document.getElementById('settings-deploy-type').value === 'image';
     return {
-        repo_url: document.getElementById('settings-repo-url').value.trim() || "",
+        repo_url: isImage ? "" : document.getElementById('settings-repo-url').value.trim() || "",
         branch: document.getElementById('settings-branch').value.trim() || "",
         port: parseInt(document.getElementById('settings-port').value) || null,
         env_vars: getSettingsEnvVarsString() || null,
@@ -774,9 +1177,8 @@ function buildSettingsPayload() {
         work_dir: document.getElementById('settings-work-dir').value.trim() || null,
         memory_limit: document.getElementById('settings-memory-limit').value.trim() || null,
         cpu_limit: parseFloat(document.getElementById('settings-cpu-limit').value.trim()) || null,
-        cf_worker_url: document.getElementById('settings-cf-worker-url').value.trim() || null,
         deploy_type: document.getElementById('settings-deploy-type').value,
-        registry_image: document.getElementById('settings-registry-image').value.trim() || null,
+        registry_image: !isImage ? null : document.getElementById('settings-registry-image').value.trim() || null,
         auto_deploy_enabled: document.getElementById('settings-autodeploy-enabled')?.checked ? 1 : 0,
         auto_deploy_interval: parseInt(document.getElementById('settings-autodeploy-interval')?.value) || 15,
         auto_deploy_timeout: parseInt(document.getElementById('settings-autodeploy-timeout')?.value) || 10,
@@ -785,42 +1187,165 @@ function buildSettingsPayload() {
 
 
 
-async function saveAppSettings() {
-    const appId = currentSettingsAppId || currentAppId;
-    if (!appId) {
-        alert("Layihə seçilməyib!");
-        return;
-    }
-    const payload = buildSettingsPayload();
-    if (payload.deploy_type === 'git' && !payload.repo_url) {
-        alert("⚠️ Zəhmət olmasa Git Repo URL daxil edin!");
-        return;
-    }
-    try {
-        const res = await fetch(`/api/applications/${appId}`, {
-            method: 'PUT',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(payload)
+let settingsEditor;
+function initSettingsV2(app) {
+    const root = document.getElementById('subtab-settings');
+    const box = root.firstElementChild;
+    const panels = [...box.querySelectorAll('.accordion-content')];
+    const old = settingsEditor;
+    const editor = settingsEditor = {app, baseline:buildSettingsPayload(), root};
+    if (!box.classList.contains('sv2')) {
+        box.classList.add('sv2');
+        const nav = document.createElement('nav');
+        nav.className = 'sv-nav';
+        const toggleBtn = document.createElement('button');
+        toggleBtn.type = 'button';
+        toggleBtn.className = 'sv-nav-toggle';
+        const applyNavState = (collapsed) => {
+            box.classList.toggle('is-nav-collapsed', collapsed);
+            toggleBtn.setAttribute('aria-expanded', String(!collapsed));
+            toggleBtn.title = collapsed ? 'Menyunu aç' : 'Menyunu yığ';
+            toggleBtn.setAttribute('aria-label', toggleBtn.title);
+            toggleBtn.innerHTML = collapsed
+                ? '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="9" y1="3" x2="9" y2="21"/><polyline points="13 9 16 12 13 15"/></svg>'
+                : '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="9" y1="3" x2="9" y2="21"/><polyline points="15 9 12 12 15 15"/></svg><span>Yığ</span>';
+        };
+        toggleBtn.onclick = () => {
+            const next = !box.classList.contains('is-nav-collapsed');
+            try { localStorage.setItem('md.sv_nav_collapsed', next ? '1' : '0'); } catch (_) {}
+            applyNavState(next);
+        };
+        nav.append(toggleBtn);
+        nav.addEventListener('dblclick', (e) => {
+            if (e.target === nav) toggleBtn.click();
         });
-        if (res.ok) {
-            alert('Ayarlar uğurla yadda saxlanıldı!');
-            loadApplications();
-            // Overview ekranını və cari məlumatları yenilə
-            if (typeof openAppDetails === 'function') {
-                openAppDetails(appId, false);
+        applyNavState(localStorage.getItem('md.sv_nav_collapsed') === '1');
+        box.prepend(nav);
+        const footer = box.lastElementChild;
+        footer.className = 'sv-footer';
+        footer.insertAdjacentHTML('afterbegin','<output aria-live="polite"></output><button type="button" class="btn sv-reset"></button>');
+        footer.querySelector('.sv-reset').onclick = () => openAppSettings(settingsEditor.app.id,false,settingsEditor.app);
+        panels.forEach((panel,i)=>{
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.setAttribute('aria-controls',panel.id);
+            button.innerHTML = '<i data-lucide="'+['git-branch','hammer','key-round','cpu','refresh-cw'][i]+'"></i><span></span>';
+            nav.append(button);
+            button.onclick = panel.previousElementSibling.onclick = () => {
+                panels.forEach((p,j)=>{
+                    p.style.display = i===j?'flex':'none';
+                    p.parentElement.style.setProperty('display',i===j?'block':'none','important');
+                    nav.querySelectorAll('button[aria-controls]')[j]?.setAttribute('aria-pressed',String(i===j));
+                });
+                root.scrollTop=0;
+            };
+            panel.insertAdjacentHTML('afterbegin','<h4></h4>');
+        });
+        const translate = () => {
+            const words = ({
+                en:'Source|Builder|Environment|Resources|Auto-Deploy|Discard|Unsaved changes|Saved|Save failed',
+                tr:'Kaynak|Derleyici|Ortam|Kaynaklar|Otomatik dağıtım|Vazgeç|Kaydedilmemiş değişiklikler|Kaydedildi|Kaydedilemedi',
+                ru:'Источник|Сборка|Среда|Ресурсы|Автодеплой|Отменить|Есть изменения|Сохранено|Ошибка сохранения'
+            }[document.documentElement.lang] || 'Mənbə|Qurucu|ENV|Resurslar|Auto-Deploy|Geri al|Saxlanılmamış dəyişikliklər|Saxlanıldı|Saxlama alınmadı').split('|');
+            box.words=words;
+            panels.forEach((p,i)=>{
+                const btn=nav.querySelectorAll('button[aria-controls]')[i];
+                if(btn){
+                    btn.querySelector('span').textContent=words[i];
+                    btn.title=words[i];
+                    btn.setAttribute('aria-label',words[i]);
+                }
+                p.querySelector('h4').textContent=words[i];
+            });
+            footer.querySelector('.sv-reset').textContent=words[5];
+            settingsStatus();
+        };
+        translate();
+        document.addEventListener('md:language-changed',translate);
+        root.addEventListener('input',()=>{settingsEditor.error='';settingsEditor.message='';settingsStatus();});
+        root.addEventListener('change',()=>settingsStatus());
+        root.addEventListener('click',()=>queueMicrotask(()=>settingsStatus()));
+        window.addEventListener('beforeunload',e=>{
+            if(window._mdAuthenticated!==false && settingsDirty()){e.preventDefault();e.returnValue='';}
+        });
+        document.addEventListener('keydown',e=>{
+            if(root.getClientRects().length && (e.ctrlKey||e.metaKey) && e.key.toLowerCase()==='s'){
+                e.preventDefault();
+                if(settingsDirty()) saveAppSettings();
             }
-            // Pending redeploy bayrağını qoy
-            localStorage.setItem(`pending_redeploy_${appId}`, 'true');
-            markRedeployPending(true);
-        } else {
-            const err = await res.text();
-            alert('Yadda saxlamaqda xəta: ' + err);
-        }
-    } catch (e) {
-        console.error('saveAppSettings error', e);
-        alert('Serverlə əlaqə xətası: ' + e);
+        });
+        window.lucide?.createIcons();
+    }
+    const selected = old?.app.id===app.id ? box.querySelector('.sv-nav [aria-pressed=true]') : null;
+    (selected||box.querySelector('.sv-nav button[aria-controls]')).click();
+    editor.message='';
+    settingsStatus();
+}
+function settingsDirty() {
+    return settingsEditor && JSON.stringify(settingsEditor.baseline)!==JSON.stringify(buildSettingsPayload());
+}
+function settingsStatus() {
+    const ed=settingsEditor;
+    if(!ed)return;
+    const box=ed.root.firstElementChild;
+    const footer=box.querySelector('.sv-footer');
+    const dirty=settingsDirty();
+    const showBar=!!(dirty||ed.busy||ed.error||ed.message);
+    if(footer){
+        footer.hidden=!showBar;
+        footer.classList.toggle('is-visible',showBar);
+    }
+    box.querySelector('output').textContent=ed.busy?'…':ed.error||(dirty?box.words[6]:ed.message||'');
+    box.querySelectorAll('.sv-footer button').forEach(b=>b.disabled=!!ed.busy||!dirty);
+}
+async function saveAppSettings() {
+    const ed=settingsEditor;
+    if(!ed||ed.busy||ed.app.id!==currentSettingsAppId||!settingsDirty())return;
+    const snapshot=buildSettingsPayload();
+    const invalid = [...ed.root.querySelectorAll('input[type=number]')].find(el=>!el.validity.valid);
+    if(invalid){
+        invalid.closest('.accordion-content')?.previousElementSibling.click();
+        invalid.reportValidity();
+        return;
+    }
+    const {id,target,privileged}=ed.app;
+    const payload={...snapshot,target,privileged};
+    for(const key of Object.keys(snapshot)){
+        if(snapshot[key]===ed.baseline[key] && ed.app[key]!==undefined && ed.app[key]!==null)
+            payload[key]=ed.app[key];
+    }
+    const box=ed.root.firstElementChild;
+    ed.error='';
+    if(snapshot.deploy_type==='git' && (!snapshot.repo_url||!snapshot.branch)){
+        box.querySelector('.sv-nav button[aria-controls]').click();
+        document.getElementById(snapshot.repo_url?'settings-branch':'settings-repo-url').focus();
+        ed.error='Git URL / Branch '+box.words[8];
+        return settingsStatus();
+    }
+    ed.busy=true;
+    settingsStatus();
+    try {
+        const res=await fetch('/api/applications/'+encodeURIComponent(id),{
+            method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)
+        });
+        if(!res.ok)throw new Error('HTTP '+res.status);
+        localStorage.setItem('pending_redeploy_'+id,'true');
+        if(ed!==settingsEditor)return;
+        ed.baseline=snapshot;
+        ed.app={...ed.app,...payload};
+        ed.message=box.words[7];
+        markRedeployPending(true);
+        loadApplications();
+        if(!settingsDirty())await openAppDetails(id,false);
+        if(settingsEditor?.app.id===id && !ed.error)settingsEditor.message=box.words[7];
+    } catch(e){
+        ed.error=box.words[8]+' · '+e.message;
+    } finally {
+        ed.busy=false;
+        settingsStatus();
     }
 }
+
 
 async function redeployApp() {
     const appId = currentSettingsAppId || currentAppId;
@@ -848,7 +1373,9 @@ async function cacheDeployApp() {
 function handleAutoDeployToggleChange(checked) {
     const badge = document.getElementById('settings-autodeploy-badge');
     if (badge) {
-        badge.innerText = checked ? 'Aktivdir' : 'Sönülüdür';
+        const statusKey = checked ? 'appSettings.autoEnabled' : 'appSettings.autoDisabled';
+        badge.dataset.i18n = statusKey;
+        badge.innerText = window.mdI18n?.t(statusKey) ?? (checked ? 'Aktivdir' : 'Sönülüdür');
         badge.style.color = checked ? '#38bdf8' : '#94a3b8';
         badge.style.background = checked ? 'rgba(56, 189, 248, 0.15)' : 'rgba(148, 163, 184, 0.15)';
     }
@@ -885,7 +1412,7 @@ async function quickToggleAutoDeploy(checked) {
                 if (checked) {
                     adStatusEl.innerHTML = '<span style="color: #00e676; display: inline-flex; align-items: center; gap: 4px;"><span style="width:7px;height:7px;border-radius:50%;background:#00e676;display:inline-block;"></span> Aktivdir</span>';
                 } else {
-                    adStatusEl.innerHTML = '<span style="color: #94a3b8; display: inline-flex; align-items: center; gap: 4px;"><span style="width:7px;height:7px;border-radius:50%;background:#64748b;display:inline-block;"></span> Sönülüdür ⚪</span>';
+                    adStatusEl.innerHTML = '<span style="color: #94a3b8; display: inline-flex; align-items: center; gap: 5px;"><span style="width:6px;height:6px;border-radius:50%;background:#64748b;display:inline-block;"></span> Sönülüdür</span>';
                 }
             }
             showToast(checked ? '✅ Auto-Deploy aktivləşdirildi!' : '⚪ Auto-Deploy söndürüldü!', 'info');
@@ -1002,7 +1529,7 @@ async function stopApp() {
     if (!appId) return;
     const btn = document.getElementById('btn-app-stop');
     const orig = btn.innerText;
-    btn.innerText = '⏳ Dayandırılır...';
+    btn.innerText = window.mdI18n?.t('appSettings.stopPending') ?? '⏳ Dayandırılır...';
     btn.disabled = true;
     try {
         const res = await fetch(`/api/applications/${appId}/stop`, { method: 'POST' });
@@ -1027,7 +1554,7 @@ async function restartApp() {
     if (!appId) return;
     const btn = document.getElementById('btn-app-restart');
     const orig = btn.innerText;
-    btn.innerText = '⏳ Yenidən başladılır...';
+    btn.innerText = window.mdI18n?.t('appSettings.restartPending') ?? '⏳ Yenidən başladılır...';
     btn.disabled = true;
     try {
         const res = await fetch(`/api/applications/${appId}/restart`, { method: 'POST' });
@@ -1083,11 +1610,28 @@ async function loadGithubToken() {
         const res = await fetch('/api/settings/github-token');
         if (res.ok) {
             const data = await res.json();
-            githubToken = data.token || '';
-            if (githubToken) {
-                const ghInput = document.getElementById('gh-token');
-                if (ghInput) ghInput.value = githubToken;
-                verifyGithubToken(githubToken);
+            const ghInput = document.getElementById('gh-token');
+            const statusText = document.getElementById('gh-status');
+            const delBtn = document.getElementById('gh-delete-btn');
+            if (ghInput) {
+                ghInput.value = '';
+                ghInput.placeholder = data.configured
+                    ? `${data.masked_token || '******'} (dəyişmək üçün yenisini daxil edin)`
+                    : 'ghp_...';
+            }
+            if (data.configured) {
+                if (statusText) {
+                    statusText.innerText = `Təyin edilib (${data.masked_token || '******'}) ✅`;
+                    statusText.style.color = "#00e676";
+                }
+                if (delBtn) delBtn.style.display = 'inline-block';
+            } else {
+                githubToken = '';
+                if (statusText) {
+                    statusText.innerText = "Token quraşdırılmayıb";
+                    statusText.style.color = "#94a3b8";
+                }
+                if (delBtn) delBtn.style.display = 'none';
             }
         }
     } catch (e) {
@@ -1098,6 +1642,12 @@ async function loadGithubToken() {
 async function saveGithubToken() {
     const ghInput = document.getElementById('gh-token');
     const token = ghInput ? ghInput.value.trim() : '';
+    if (!token) {
+        if (typeof showToast === 'function') {
+            showToast('Yeni token daxil edilmədi; mövcud token qorundu.', 'info');
+        }
+        return;
+    }
     try {
         const res = await fetch('/api/settings/github-token', {
             method: 'POST',
@@ -1105,24 +1655,52 @@ async function saveGithubToken() {
             body: JSON.stringify({ token })
         });
         if (res.ok) {
+            const data = await res.json();
             githubToken = token;
-            if (!token) {
-                const statusEl = document.getElementById('gh-status');
-                if (statusEl) {
-                    statusEl.innerText = "Məlumat yoxdur";
-                    statusEl.style.color = "#94a3b8";
-                }
-                const repoSel = document.getElementById('app-repo-select');
-                if (repoSel) repoSel.innerHTML = '<option value="">Token quraşdırılmayıb</option>';
-                gitHubRepos = [];
-            } else {
-                verifyGithubToken(token);
+            if (ghInput) ghInput.value = '';
+            const statusText = document.getElementById('gh-status');
+            if (statusText) {
+                statusText.innerText = `Təyin edilib (${data.masked_token || '******'}) ✅`;
+                statusText.style.color = "#00e676";
             }
+            const delBtn = document.getElementById('gh-delete-btn');
+            if (delBtn) delBtn.style.display = 'inline-block';
+            if (typeof loadGithubTokenStatus === 'function') loadGithubTokenStatus();
+            verifyGithubToken(token);
         } else {
             showInfoCard("❌ Xəta", "GitHub tokeni yadda saxlanıla bilmədi.");
         }
     } catch (e) {
         console.error("Failed to save GitHub token", e);
+        showInfoCard("❌ Xəta", "Serverlə əlaqə qurulmadı.", e.message);
+    }
+}
+
+async function deleteGithubToken() {
+    try {
+        const res = await fetch('/api/settings/github-token', { method: 'DELETE' });
+        if (res.ok) {
+            githubToken = '';
+            const ghInput = document.getElementById('gh-token');
+            if (ghInput) {
+                ghInput.value = '';
+                ghInput.placeholder = 'ghp_...';
+            }
+            const statusEl = document.getElementById('gh-status');
+            if (statusEl) {
+                statusEl.innerText = "Token silindi";
+                statusEl.style.color = "#94a3b8";
+            }
+            const delBtn = document.getElementById('gh-delete-btn');
+            if (delBtn) delBtn.style.display = 'none';
+            const repoSel = document.getElementById('app-repo-select');
+            if (repoSel) repoSel.innerHTML = '<option value="">Token quraşdırılmayıb</option>';
+            gitHubRepos = [];
+            if (typeof loadGithubTokenStatus === 'function') loadGithubTokenStatus();
+        } else {
+            showInfoCard("❌ Xəta", "GitHub tokeni silinə bilmədi.");
+        }
+    } catch (e) {
         showInfoCard("❌ Xəta", "Serverlə əlaqə qurulmadı.", e.message);
     }
 }
@@ -1312,8 +1890,8 @@ function addEnvVarRow(key = '', val = '') {
     row.style.alignItems = 'center';
 
     row.innerHTML = `
-        <input type="text" placeholder="Açar (Key)" class="env-key" value="${key}" style="flex: 1; padding: 0.6rem 0.8rem; font-size: 0.85rem;" required>
-        <input type="text" placeholder="Dəyər (Value)" class="env-value" value="${val}" style="flex: 2; padding: 0.6rem 0.8rem; font-size: 0.85rem;" required>
+        <input type="text" placeholder="Açar (Key)" class="env-key"  style="flex: 1; padding: 0.6rem 0.8rem; font-size: 0.85rem;" required>
+        <input type="text" placeholder="Dəyər (Value)" class="env-value"  style="flex: 2; padding: 0.6rem 0.8rem; font-size: 0.85rem;" required>
         <button type="button" onclick="this.parentElement.remove()" style="background: transparent; border: none; color: var(--danger-color); font-size: 1.2rem; cursor: pointer; padding: 0 0.5rem; transition: transform 0.2s;" onmouseover="this.style.transform='scale(1.2)'" onmouseout="this.style.transform='scale(1)'">✕</button>
     `;
     container.appendChild(row);
@@ -1333,16 +1911,109 @@ function addSettingsEnvVarRow(key = '', val = '') {
     if (!container) return;
     const row = document.createElement('div');
     row.className = 'env-var-row-settings';
-    row.style.display = 'flex';
-    row.style.gap = '0.5rem';
-    row.style.marginBottom = '0.5rem';
-    row.style.alignItems = 'center';
 
-    row.innerHTML = `
-        <input type="text" placeholder="Açar (Key)" class="env-key" value="${key}" style="flex: 1; padding: 0.6rem 0.8rem; font-size: 0.85rem;" required>
-        <input type="text" placeholder="Dəyər (Value)" class="env-value" value="${val}" style="flex: 2; padding: 0.6rem 0.8rem; font-size: 0.85rem;" required>
-        <button type="button" onclick="this.parentElement.remove()" style="background: transparent; border: none; color: var(--danger-color); font-size: 1.2rem; cursor: pointer; padding: 0 0.5rem; transition: transform 0.2s;" onmouseover="this.style.transform='scale(1.2)'" onmouseout="this.style.transform='scale(1)'">✕</button>
-    `;
+    const keyInput = document.createElement('input');
+    keyInput.type = 'text';
+    keyInput.className = 'env-key uc-mono';
+    keyInput.placeholder = 'Açar (Key)';
+    keyInput.value = key;
+    keyInput.required = true;
+    keyInput.setAttribute('aria-label', 'ENV açar');
+    keyInput.spellcheck = false;
+
+    const valInput = document.createElement('input');
+    valInput.type = 'password';
+    valInput.className = 'env-value uc-mono';
+    valInput.placeholder = 'Dəyər (Value)';
+    valInput.autocomplete = 'new-password';
+    valInput.value = val;
+    valInput.required = true;
+    valInput.setAttribute('aria-label', 'ENV dəyər');
+
+    const eyeSvg = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>';
+    const eyeOffSvg = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"/><path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/><path d="M6.61 6.61A13.526 13.526 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/><line x1="2" y1="2" x2="22" y2="22"/></svg>';
+    const copySvg = '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
+    const checkSvg = '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>';
+    const delSvg = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>';
+
+    const makeCopyField = (input, label) => {
+        const wrap = document.createElement('div');
+        wrap.className = 'uc-env-field';
+        const copyBtn = document.createElement('button');
+        copyBtn.type = 'button';
+        copyBtn.className = 'uc-env-copy-btn';
+        copyBtn.title = label;
+        copyBtn.setAttribute('aria-label', label);
+        copyBtn.innerHTML = copySvg;
+        let resetTimer;
+        copyBtn.onclick = async (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            const text = input.value;
+            if (!text) return;
+            let ok = false;
+            try {
+                if (navigator.clipboard && window.isSecureContext) {
+                    await navigator.clipboard.writeText(text);
+                    ok = true;
+                }
+            } catch (_) {}
+            if (!ok) {
+                try {
+                    const ta = document.createElement('textarea');
+                    ta.value = text;
+                    ta.setAttribute('readonly', '');
+                    ta.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0';
+                    document.body.appendChild(ta);
+                    ta.select();
+                    ok = document.execCommand('copy');
+                    ta.remove();
+                } catch (_) {}
+            }
+            if (ok) {
+                copyBtn.innerHTML = checkSvg;
+                copyBtn.classList.add('is-copied');
+                clearTimeout(resetTimer);
+                resetTimer = setTimeout(() => {
+                    copyBtn.innerHTML = copySvg;
+                    copyBtn.classList.remove('is-copied');
+                }, 1400);
+            }
+        };
+        wrap.append(input, copyBtn);
+        return wrap;
+    };
+
+    const keyWrap = makeCopyField(keyInput, 'Açarı kopyala');
+    keyWrap.classList.add('is-key');
+    const valWrap = makeCopyField(valInput, 'Dəyəri kopyala');
+    valWrap.classList.add('is-val');
+
+    const toggle = document.createElement('button');
+    toggle.type = 'button';
+    toggle.className = 'uc-env-icon-btn';
+    toggle.title = 'Göstər / gizlət';
+    toggle.setAttribute('aria-label', 'ENV · Göstər / gizlət');
+    toggle.innerHTML = eyeSvg;
+    toggle.onclick = () => {
+        const show = valInput.type === 'password';
+        valInput.type = show ? 'text' : 'password';
+        toggle.innerHTML = show ? eyeOffSvg : eyeSvg;
+        toggle.setAttribute('aria-pressed', String(show));
+    };
+
+    const removeBtn = document.createElement('button');
+    removeBtn.type = 'button';
+    removeBtn.className = 'uc-env-icon-btn is-del';
+    removeBtn.title = 'Sil';
+    removeBtn.setAttribute('aria-label', 'ENV sətirini sil');
+    removeBtn.innerHTML = delSvg;
+    removeBtn.onclick = () => {
+        row.remove();
+        if (typeof settingsStatus === 'function') settingsStatus();
+    };
+
+    row.append(keyWrap, valWrap, toggle, removeBtn);
     container.appendChild(row);
 }
 
@@ -1359,7 +2030,7 @@ function populateSettingsEnvVars(envString) {
         const parts = line.split('=');
         if (parts.length >= 2) {
             const key = parts[0].trim();
-            const val = parts.slice(1).join('=').trim();
+            const val = parts.slice(1).join('=');
             if (key) addSettingsEnvVarRow(key, val);
         }
     });
@@ -1375,8 +2046,8 @@ function getSettingsEnvVarsString() {
     const vars = [];
     rows.forEach(row => {
         const key = row.querySelector('.env-key').value.trim();
-        const val = row.querySelector('.env-value').value.trim();
-        if (key && val) {
+        const val = row.querySelector('.env-value').value;
+        if (key) {
             vars.push(`${key}=${val}`);
         }
     });

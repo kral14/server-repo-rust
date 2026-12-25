@@ -3,8 +3,11 @@ use tokio::time::timeout;
 
 #[tokio::test]
 async fn test_process_timeout_and_kill() {
-    let cmd_name = if cfg!(target_os = "windows") { "ping" } else { "sleep" };
-    let cmd_args = if cfg!(target_os = "windows") { vec!["-t", "127.0.0.1"] } else { vec!["30"] };
+    let (cmd_name, cmd_args) = if cfg!(target_os = "windows") {
+        ("powershell.exe", vec!["-NoProfile", "-NonInteractive", "-Command", "Start-Sleep -Seconds 30"])
+    } else {
+        ("sleep", vec!["30"])
+    };
 
     let mut cmd = tokio::process::Command::new(cmd_name);
     cmd.args(&cmd_args)

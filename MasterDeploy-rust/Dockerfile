@@ -16,7 +16,7 @@ COPY . .
 # ⚡ DOCKER BUILDX CACHE MOUNT: Cargo registry və target qovluqlarını keşləyirik.
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/app/target \
-    cargo build --release && \
+    cargo build --locked --release && \
     cp /app/target/release/masterdeploy-rust /app/masterdeploy-rust
 
 # ---------------------------------------------------

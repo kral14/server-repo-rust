@@ -6,7 +6,7 @@
                     <div style="display: flex; align-items: center; gap: 12px;">
                         <div style="margin: 0; font-size: 1.25rem; font-weight: 700; color: var(--text-primary); display: flex; align-items: center; gap: 8px;">
                             <i data-lucide="file-text" style="width: 20px; height: 20px; color: #38bdf8;"></i>
-                            <span>Fəaliyyət Jurnalı & Live Debug</span>
+                            <span><span data-i18n="activity.heading">Fəaliyyət Jurnalı & Live Debug</span></span>
                         </div>
                         <span id="activity-live-badge" class="live-stream-badge" title="Canlı izləmə aktivdir">
                             <span class="pulse-dot"></span> CANLI YAYIM
@@ -39,27 +39,27 @@
                 <!-- KPI İcmal Paneli -->
                 <div class="activity-kpi-container">
                     <div class="activity-kpi-card">
-                        <span class="activity-kpi-label">Ümumi Hadisələr</span>
+                        <span class="activity-kpi-label"><span data-i18n="activity.events">Ümumi Hadisələr</span></span>
                         <span id="stat-total-logs" class="activity-kpi-val">0</span>
                     </div>
                     <div class="activity-kpi-card" style="border-left: 3px solid #ff5252;">
                         <span class="activity-kpi-label" style="color: #ff5252; display: flex; align-items: center; gap: 4px;">
                             <i data-lucide="alert-circle" style="width: 12px; height: 12px;"></i>
-                            <span>Xətalar</span>
+                            <span><span data-i18n="activity.errors">Xətalar</span></span>
                         </span>
                         <span id="stat-error-logs" class="activity-kpi-val" style="color: #ff5252;">0</span>
                     </div>
                     <div class="activity-kpi-card" style="border-left: 3px solid #ffb86c;">
                         <span class="activity-kpi-label" style="color: #ffb86c; display: flex; align-items: center; gap: 4px;">
                             <i data-lucide="alert-triangle" style="width: 12px; height: 12px;"></i>
-                            <span>Xəbərdarlıq</span>
+                            <span><span data-i18n="activity.warning">Xəbərdarlıq</span></span>
                         </span>
                         <span id="stat-warn-logs" class="activity-kpi-val" style="color: #ffb86c;">0</span>
                     </div>
                     <div class="activity-kpi-card" style="border-left: 3px solid #69f0ae;">
                         <span class="activity-kpi-label" style="color: #69f0ae; display: flex; align-items: center; gap: 4px;">
                             <i data-lucide="check-circle-2" style="width: 12px; height: 12px;"></i>
-                            <span>Uğurlu / Deploy</span>
+                            <span><span data-i18n="activity.successDeploy">Uğurlu / Deploy</span></span>
                         </span>
                         <span id="stat-success-logs" class="activity-kpi-val" style="color: #69f0ae;">0</span>
                     </div>
@@ -77,12 +77,12 @@
                         <div style="position: relative; min-width: 180px;">
                             <select id="activity-project-filter" onchange="handleActivityProjectFilter()"
                                 style="width: 100%; padding: 7px 10px; font-size: 0.8rem; border-radius: 6px; border: 1px solid rgba(0,210,255,0.3); background: rgba(0, 210, 255, 0.05); color: #38bdf8; outline: none; font-weight: 600; cursor: pointer;">
-                                <option value="all">Bütün Layihələr</option>
+                                <option value="all" data-i18n="activity.projects">Bütün Layihələr</option>
                             </select>
                         </div>
                         <button id="btn-autoscroll-toggle" class="btn btn-secondary" onclick="toggleActivityAutoScroll()" style="padding: 7px 11px; font-size: 0.78rem; white-space: nowrap; display: inline-flex; align-items: center; gap: 4px;" title="Son loqa avto-sürüşdürmə">
                             <i data-lucide="arrow-down" style="width: 12px; height: 12px;"></i>
-                            <span id="autoscroll-text">Avto-Scroll: Açıq</span>
+                            <span id="autoscroll-text"><span data-i18n="activity.scroll">Avto-Scroll: Açıq</span></span>
                         </button>
                     </div>
 
@@ -90,38 +90,35 @@
                     <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap;">
                         <!-- Səviyyələr (Severity) -->
                         <div style="display: flex; gap: 6px; flex-wrap: wrap;">
-                            <span class="activity-filter-pill active" data-filter-type="level" data-filter-val="all" onclick="setActivityFilter('level', 'all')">Hamısı</span>
+                            <span class="activity-filter-pill active" data-filter-type="level" data-filter-val="all" onclick="setActivityFilter('level', 'all')"><span data-i18n="activity.all">Hamısı</span></span>
                             <span class="activity-filter-pill" data-filter-type="level" data-filter-val="error" onclick="setActivityFilter('level', 'error')" style="color: #ff5252; display: inline-flex; align-items: center; gap: 4px;">
                                 <i data-lucide="alert-circle" style="width: 11px; height: 11px;"></i>
-                                <span>Xətalar</span>
+                                <span><span data-i18n="activity.errors">Xətalar</span></span>
                             </span>
                             <span class="activity-filter-pill" data-filter-type="level" data-filter-val="warning" onclick="setActivityFilter('level', 'warning')" style="color: #ffb86c; display: inline-flex; align-items: center; gap: 4px;">
                                 <i data-lucide="alert-triangle" style="width: 11px; height: 11px;"></i>
-                                <span>Xəbərdarlıq</span>
+                                <span><span data-i18n="activity.warning">Xəbərdarlıq</span></span>
                             </span>
                             <span class="activity-filter-pill" data-filter-type="level" data-filter-val="success" onclick="setActivityFilter('level', 'success')" style="color: #69f0ae; display: inline-flex; align-items: center; gap: 4px;">
                                 <i data-lucide="check-circle-2" style="width: 11px; height: 11px;"></i>
-                                <span>Uğurlu</span>
+                                <span><span data-i18n="activity.success">Uğurlu</span></span>
                             </span>
                             <span class="activity-filter-pill" data-filter-type="level" data-filter-val="info" onclick="setActivityFilter('level', 'info')" style="color: #40c4ff; display: inline-flex; align-items: center; gap: 4px;">
                                 <i data-lucide="info" style="width: 11px; height: 11px;"></i>
-                                <span>Məlumat</span>
+                                <span><span data-i18n="activity.info">Məlumat</span></span>
                             </span>
                         </div>
                         <!-- Modullar (Modules) -->
                         <div style="display: flex; gap: 6px; flex-wrap: wrap;">
-                            <span class="activity-filter-pill active" data-filter-type="module" data-filter-val="all" onclick="setActivityFilter('module', 'all')">Bütün Sahələr</span>
-                            <span class="activity-filter-pill" data-filter-type="module" data-filter-val="tunnels" onclick="setActivityFilter('module', 'tunnels')" style="display: inline-flex; align-items: center; gap: 4px;">
-                                <i data-lucide="cloud" style="width: 11px; height: 11px;"></i>
-                                <span>Tünellər & Linklər</span>
-                            </span>
+                            <span class="activity-filter-pill active" data-filter-type="module" data-filter-val="all" onclick="setActivityFilter('module', 'all')"><span data-i18n="activity.areas">Bütün Sahələr</span></span>
+                            
                             <span class="activity-filter-pill" data-filter-type="module" data-filter-val="apps" onclick="setActivityFilter('module', 'apps')" style="display: inline-flex; align-items: center; gap: 4px;">
                                 <i data-lucide="box" style="width: 11px; height: 11px;"></i>
-                                <span>Layihələr</span>
+                                <span><span data-i18n="nav.apps">Layihələr</span></span>
                             </span>
                             <span class="activity-filter-pill" data-filter-type="module" data-filter-val="servers" onclick="setActivityFilter('module', 'servers')" style="display: inline-flex; align-items: center; gap: 4px;">
                                 <i data-lucide="server" style="width: 11px; height: 11px;"></i>
-                                <span>Serverlər</span>
+                                <span><span data-i18n="nav.servers">Serverlər</span></span>
                             </span>
                             <span class="activity-filter-pill" data-filter-type="module" data-filter-val="deploy" onclick="setActivityFilter('module', 'deploy')" style="display: inline-flex; align-items: center; gap: 4px;">
                                 <i data-lucide="zap" style="width: 11px; height: 11px;"></i>
@@ -137,7 +134,7 @@
 
                 <!-- 1. Vizuallaşdırılmış Kart Görünüşü -->
                 <div id="activity-cards-view" style="flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; padding-right: 4px; padding-bottom: 6px; min-height: 0;">
-                    <div style="font-size: 0.8rem; color: var(--text-secondary); text-align: center; padding: 25px; opacity: 0.5;">Yüklənir...</div>
+                    <div style="font-size: 0.8rem; color: var(--text-secondary); text-align: center; padding: 25px; opacity: 0.5;"><span data-i18n="activity.loading">Yüklənir...</span></div>
                 </div>
 
                 <!-- 2. Terminal / Live Debug Console Görünüşü -->
@@ -150,14 +147,14 @@
                     <div style="display: flex; gap: 8px;">
                         <button class="btn btn-secondary" onclick="clearActivityLogs()" style="color: var(--danger-color) !important; font-size: 0.8rem; display: inline-flex; align-items: center; gap: 5px;">
                             <i data-lucide="trash-2" style="width: 12px; height: 12px;"></i>
-                            <span>Jurnalı Təmizlə</span>
+                            <span><span data-i18n="activity.clear">Jurnalı Təmizlə</span></span>
                         </button>
                         <button class="btn btn-secondary" onclick="copyCurrentSectionLogs()" style="font-size: 0.8rem; display: inline-flex; align-items: center; gap: 5px;">
                             <i data-lucide="copy" style="width: 12px; height: 12px;"></i>
-                            <span>Loqları Kopyala</span>
+                            <span><span data-i18n="activity.copy">Loqları Kopyala</span></span>
                         </button>
                     </div>
-                    <button class="btn btn-secondary" onclick="closeModal('activity-log-modal')" style="font-size: 0.8rem;">Bağla</button>
+                    <button class="btn btn-secondary" onclick="closeModal('activity-log-modal')" style="font-size: 0.8rem;"><span data-i18n="common.close">Bağla</span></button>
                 </div>
             </div>
         </div>

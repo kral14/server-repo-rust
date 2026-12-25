@@ -1,36 +1,35 @@
     <!-- Server Add Modal -->
     <div id="server-modal" class="modal-backdrop">
         <div class="modal-card">
-            <h2>🖥️ Yeni Server Əlavə Et</h2>
+            <h2>🖥️ <span data-i18n="ui.21">Yeni Server Əlavə Et</span></h2>
             <form id="server-form" novalidate onsubmit="handleCreateServer(event)">
                 <div class="modal-body">
                     <div class="form-group">
-                        <label>Server Adı</label>
+                        <label><span data-i18n="ui.15">Server Adı</span></label>
                         <input type="text" id="srv-name" placeholder="Məs: Oracle Always Free">
                     </div>
                     <div class="form-group">
-                        <label>IP Ünvanı (Public IP)</label>
+                        <label><span data-i18n="ui.16">IP Ünvanı (Public IP)</span></label>
                         <input type="text" id="srv-ip" placeholder="Məs: 79.72.95.173">
                     </div>
                     <div class="form-group">
-                        <label>SSH İstifadəçi Adı</label>
+                        <label><span data-i18n="ui.17">SSH İstifadəçi Adı</span></label>
                         <input type="text" id="srv-user" placeholder="Məs: ubuntu">
                     </div>
                     <div class="form-group">
-                        <label>Qlobal SSH Açarını Seçin</label>
+                        <label><span data-i18n="ui.18">Qlobal SSH Açarını Seçin</span></label>
                         <select id="srv-key-id" onchange="handleServerKeySelect('srv-key-id', 'srv-key-wrapper')">
                             <!-- SSH keys list loaded dynamically -->
                         </select>
                     </div>
                     <div class="form-group" id="srv-key-wrapper">
-                        <label>Mətn olaraq SSH Private Key (Köhnə üsul)</label>
+                        <label><span data-i18n="ui.19">Mətn olaraq SSH Private Key (Köhnə üsul)</span></label>
                         <textarea id="srv-key" placeholder="-----BEGIN OPENSSH PRIVATE KEY-----..."></textarea>
                     </div>
                 </div>
                 <div class="modal-actions">
-                    <button type="button" class="btn btn-secondary" onclick="closeModal('server-modal')">Ləğv
-                        Et</button>
-                    <button type="submit" class="btn btn-primary">Yadda Saxla</button>
+                    <button type="button" class="btn btn-secondary" onclick="closeModal('server-modal')"><span data-i18n="ui.13">Ləğv Et</span></button>
+                    <button type="submit" class="btn btn-primary"><span data-i18n="ui.20">Yadda Saxla</span></button>
                 </div>
             </form>
         </div>
@@ -44,19 +43,19 @@
                 <input type="hidden" id="edit-srv-id">
                 <div class="modal-body">
                     <div class="form-group">
-                        <label>Server Adı</label>
+                        <label><span data-i18n="ui.15">Server Adı</span></label>
                         <input type="text" id="edit-srv-name" placeholder="Məs: Oracle Always Free">
                     </div>
                     <div class="form-group">
-                        <label>IP Ünvanı (Public IP)</label>
+                        <label><span data-i18n="ui.16">IP Ünvanı (Public IP)</span></label>
                         <input type="text" id="edit-srv-ip" placeholder="Məs: 79.72.95.173">
                     </div>
                     <div class="form-group">
-                        <label>SSH İstifadəçi Adı</label>
+                        <label><span data-i18n="ui.17">SSH İstifadəçi Adı</span></label>
                         <input type="text" id="edit-srv-user" placeholder="Məs: ubuntu">
                     </div>
                     <div class="form-group">
-                        <label>Qlobal SSH Açarını Seçin</label>
+                        <label><span data-i18n="ui.18">Qlobal SSH Açarını Seçin</span></label>
                         <select id="edit-srv-key-id" onchange="handleServerKeySelect('edit-srv-key-id', 'edit-srv-key-wrapper')">
                             <!-- SSH keys list loaded dynamically -->
                         </select>
@@ -67,9 +66,8 @@
                     </div>
                 </div>
                 <div class="modal-actions">
-                    <button type="button" class="btn btn-secondary" onclick="closeModal('server-edit-modal')">Ləğv
-                        Et</button>
-                    <button type="submit" class="btn btn-primary">Yadda Saxla</button>
+                    <button type="button" class="btn btn-secondary" onclick="closeModal('server-edit-modal')"><span data-i18n="ui.13">Ləğv Et</span></button>
+                    <button type="submit" class="btn btn-primary"><span data-i18n="ui.20">Yadda Saxla</span></button>
                 </div>
             </form>
         </div>
@@ -79,7 +77,7 @@
     <!-- Application Add Modal -->
     <div id="app-modal" class="modal-backdrop">
         <div class="modal-card" style="max-width: 650px; width: 95%;">
-            <h2>🚀 Yeni Layihə Əlavə Et</h2>
+            <h2>🚀 <span data-i18n="apps.modalTitle">Yeni Layihə Əlavə Et</span></h2>
             <form id="app-form" novalidate onsubmit="handleCreateApp(event)" style="display: flex; flex-direction: column; gap: 0.85rem;">
                 <div class="modal-body" style="padding: 0; display: flex; flex-direction: column; gap: 0.85rem;">
                     
@@ -88,15 +86,15 @@
                         style="background: var(--card-bg); border: 1px solid var(--card-border); border-radius: 12px; padding: 1.2rem;">
                         <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 1rem;">
                             <div class="form-group" style="margin-bottom: 0;">
-                                <label style="font-weight: 500;">Layihə Adı <span style="color: var(--danger-color);">*</span></label>
+                                <label style="font-weight: 500;"><span data-i18n="ui.0">Layihə Adı</span><span style="color: var(--danger-color);">*</span></label>
                                 <input type="text" id="app-name" placeholder="Məs: Rust API Backend">
                             </div>
                             <div class="form-group" style="margin-bottom: 0;">
-                                <label style="font-weight: 500;">Daxili Port <span style="color: var(--danger-color);">*</span></label>
+                                <label style="font-weight: 500;"><span data-i18n="ui.1">Daxili Port</span><span style="color: var(--danger-color);">*</span></label>
                                 <input type="number" id="app-port" value="8080">
                             </div>
                             <div class="form-group" style="margin-bottom: 0;">
-                                <label style="font-weight: 500;">Hədəf Server <span style="color: var(--danger-color);">*</span></label>
+                                <label style="font-weight: 500;"><span data-i18n="ui.2">Hədəf Server</span><span style="color: var(--danger-color);">*</span></label>
                                 <select id="app-server"
                                     onchange="updateServerStatsAdvisor('app-server', 'app-server-advisor', 'app-memory', 'app-cpu')">
                                     <!-- Server list will load here -->
@@ -112,35 +110,35 @@
                     <!-- Accordion 1: Source -->
                     <div class="accordion-section"
                         style="background: var(--card-bg); border: 1px solid var(--card-border); border-radius: 12px; overflow: hidden; display: flex; flex-direction: column;">
-                        <div class="accordion-header" onclick="toggleAccordion('app-source-content', this)"
+                        <div class="accordion-header" role="button" tabindex="0" aria-expanded="false" onclick="toggleAccordion('app-source-content', this)" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();this.click();}"
                             style="padding: 0.85rem 1.2rem; cursor: pointer; display: flex; justify-content: space-between; align-items: center; background: rgba(255,255,255,0.02); transition: background 0.2s;">
-                            <h3 style="font-size: 0.92rem; font-weight: 500; margin: 0; display: flex; align-items: center; gap: 0.5rem;">
+                            <h3 style="font-size: 0.92rem; font-weight: 500; margin: 0; display: flex; align-items: center; gap: 0.5rem;" data-i18n="core.0">
                                 📁 Mənbə və Yayım Növü (Source)
                             </h3>
                             <span class="accordion-icon toggle-text-btn"
-                                style="font-size: 0.8rem; background: rgba(255,255,255,0.08); padding: 0.25rem 0.6rem; border-radius: 4px; transition: all 0.2s ease;">Göstər</span>
+                                style="font-size: 0.8rem; background: rgba(255,255,255,0.08); padding: 0.25rem 0.6rem; border-radius: 4px; transition: all 0.2s ease;" data-i18n="core.1">Göstər</span>
                         </div>
                         <div id="app-source-content" class="accordion-content"
                             style="display: none; flex-direction: column; padding: 1.2rem; border-top: 1px solid var(--card-border); gap: 0.8rem;">
                             <div class="form-group" style="margin-bottom: 0;">
-                                <label>Yayım Növü (Deploy Type)</label>
+                                <label><span data-i18n="ui.3">Yayım Növü (Deploy Type)</span></label>
                                 <select id="app-deploy-type" onchange="toggleDeployTypeFields('app')">
-                                    <option value="git">⚙️ Git Repository (Build edilsin)</option>
-                                    <option value="image">📦 Hazır Registry İmic (Pull edilsin)</option>
+                                    <option value="git" data-i18n="core.3">⚙️ Git Repository (Build edilsin)</option>
+                                    <option value="image" data-i18n="core.4">📦 Hazır Registry İmic (Pull edilsin)</option>
                                 </select>
                             </div>
 
                             <!-- Registry Image Inputs -->
                             <div id="app-image-inputs" style="display: none;">
                                 <div class="form-group" style="margin-bottom: 0;">
-                                    <label>Docker Registry İmic Linki (Registry Image)</label>
+                                    <label><span data-i18n="ui.4">Docker Registry İmic Linki (Registry Image)</span></label>
                                     <input type="text" id="app-registry-image" placeholder="Məs: ghcr.io/kral14/new-api:latest">
                                 </div>
                             </div>
 
                             <div id="app-git-section-wrapper">
                                 <div class="form-group">
-                                    <label>Repo Mənbəyi</label>
+                                    <label><span data-i18n="ui.5">Repo Mənbəyi</span></label>
                                     <div class="source-switcher">
                                         <button type="button" class="source-btn active" id="src-manual-btn"
                                             onclick="toggleRepoSource('manual')">✍️ Əl ilə</button>
@@ -157,7 +155,7 @@
                                             placeholder="Məs: https://github.com/user/repo.git">
                                     </div>
                                     <div class="form-group" style="margin-bottom: 0;">
-                                        <label>Budaq (Branch)</label>
+                                        <label><span data-i18n="ui.6">Budaq (Branch)</span></label>
                                         <input type="text" id="app-branch" value="main">
                                     </div>
                                 </div>
@@ -165,13 +163,13 @@
                                 <!-- GitHub Auto Details -->
                                 <div id="git-github-inputs" style="display: none;">
                                     <div class="form-group">
-                                        <label>Repozitoriya Seçin</label>
+                                        <label><span data-i18n="ui.7">Repozitoriya Seçin</span></label>
                                         <select id="app-repo-select" onchange="handleRepoSelectChange()">
-                                            <option value="">Token quraşdırılmayıb</option>
+                                            <option value="" data-i18n="core.6">Token quraşdırılmayıb</option>
                                         </select>
                                     </div>
                                     <div class="form-group" style="margin-bottom: 0;">
-                                        <label>Budaq Seçin (Branch)</label>
+                                        <label><span data-i18n="ui.8">Budaq Seçin (Branch)</span></label>
                                         <select id="app-branch-select">
                                             <option value="main">main</option>
                                         </select>
@@ -186,11 +184,11 @@
                         style="background: var(--card-bg); border: 1px solid var(--card-border); border-radius: 12px; overflow: hidden; display: flex; flex-direction: column;">
                         <div class="accordion-header" onclick="toggleAccordion('app-env-content', this)"
                             style="padding: 0.85rem 1.2rem; cursor: pointer; display: flex; justify-content: space-between; align-items: center; background: rgba(255,255,255,0.02); transition: background 0.2s;">
-                            <h3 style="font-size: 0.92rem; font-weight: 500; margin: 0; display: flex; align-items: center; gap: 0.5rem;">
+                            <h3 style="font-size: 0.92rem; font-weight: 500; margin: 0; display: flex; align-items: center; gap: 0.5rem;" data-i18n="core.7">
                                 🔐 Mühit Dəyişənləri (ENV)
                             </h3>
                             <span class="accordion-icon toggle-text-btn"
-                                style="font-size: 0.8rem; background: rgba(255,255,255,0.08); padding: 0.25rem 0.6rem; border-radius: 4px; transition: all 0.2s ease;">Göstər</span>
+                                style="font-size: 0.8rem; background: rgba(255,255,255,0.08); padding: 0.25rem 0.6rem; border-radius: 4px; transition: all 0.2s ease;" data-i18n="core.1">Göstər</span>
                         </div>
                         <div id="app-env-content" class="accordion-content"
                             style="display: none; flex-direction: column; padding: 1.2rem; border-top: 1px solid var(--card-border);">
@@ -208,21 +206,21 @@
                         style="background: var(--card-bg); border: 1px solid var(--card-border); border-radius: 12px; overflow: hidden; display: flex; flex-direction: column;">
                         <div class="accordion-header" onclick="toggleAccordion('app-resources-content', this)"
                             style="padding: 0.85rem 1.2rem; cursor: pointer; display: flex; justify-content: space-between; align-items: center; background: rgba(255,255,255,0.02); transition: background 0.2s;">
-                            <h3 style="font-size: 0.92rem; font-weight: 500; margin: 0; display: flex; align-items: center; gap: 0.5rem;">
+                            <h3 style="font-size: 0.92rem; font-weight: 500; margin: 0; display: flex; align-items: center; gap: 0.5rem;" data-i18n="core.9">
                                 ⚙️ Resurs Limitləri (RAM & CPU)
                             </h3>
                             <span class="accordion-icon toggle-text-btn"
-                                style="font-size: 0.8rem; background: rgba(255,255,255,0.08); padding: 0.25rem 0.6rem; border-radius: 4px; transition: all 0.2s ease;">Göstər</span>
+                                style="font-size: 0.8rem; background: rgba(255,255,255,0.08); padding: 0.25rem 0.6rem; border-radius: 4px; transition: all 0.2s ease;" data-i18n="core.1">Göstər</span>
                         </div>
                         <div id="app-resources-content" class="accordion-content"
                             style="display: none; flex-direction: column; padding: 1.2rem; border-top: 1px solid var(--card-border); gap: 0.8rem;">
                             <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 1rem;">
                                 <div class="form-group" style="margin-bottom: 0;">
-                                    <label>RAM Limiti (Məs: 512m, 1g)</label>
+                                    <label><span data-i18n="ui.9">RAM Limiti (Məs: 512m, 1g)</span></label>
                                     <input type="text" id="app-memory" placeholder="Limitsiz (Boş saxlayın)">
                                 </div>
                                 <div class="form-group" style="margin-bottom: 0;">
-                                    <label>CPU Limiti (Məs: 0.5, 1)</label>
+                                    <label><span data-i18n="ui.10">CPU Limiti (Məs: 0.5, 1)</span></label>
                                     <input type="number" step="0.1" min="0.1" id="app-cpu" placeholder="Limitsiz (Boş saxlayın)">
                                 </div>
                             </div>
@@ -237,11 +235,11 @@
                         style="background: var(--card-bg); border: 1px solid var(--card-border); border-radius: 12px; overflow: hidden; display: flex; flex-direction: column;">
                         <div class="accordion-header" onclick="toggleAccordion('app-autodeploy-content', this)"
                             style="padding: 0.85rem 1.2rem; cursor: pointer; display: flex; justify-content: space-between; align-items: center; background: rgba(255,255,255,0.02); transition: background 0.2s;">
-                            <h3 style="font-size: 0.92rem; font-weight: 500; margin: 0; display: flex; align-items: center; gap: 0.5rem;">
+                            <h3 style="font-size: 0.92rem; font-weight: 500; margin: 0; display: flex; align-items: center; gap: 0.5rem;" data-i18n="core.11">
                                 🔄 Ağıllı Auto-Deploy (Avtomatik Yenilənmə)
                             </h3>
                             <span class="accordion-icon toggle-text-btn"
-                                style="font-size: 0.8rem; background: rgba(255,255,255,0.08); padding: 0.25rem 0.6rem; border-radius: 4px; transition: all 0.2s ease;">Göstər</span>
+                                style="font-size: 0.8rem; background: rgba(255,255,255,0.08); padding: 0.25rem 0.6rem; border-radius: 4px; transition: all 0.2s ease;" data-i18n="core.1">Göstər</span>
                         </div>
                         <div id="app-autodeploy-content" class="accordion-content"
                             style="display: none; flex-direction: column; padding: 1.2rem; border-top: 1px solid var(--card-border); gap: 1rem;">
@@ -249,7 +247,7 @@
                                 <div style="flex: 1;">
                                     <div style="display: flex; align-items: center; gap: 0.5rem;">
                                         <span style="font-weight: 600; font-size: 0.88rem; color: var(--text-primary);">Auto-Deploy Aktiv Olsun</span>
-                                        <span id="app-autodeploy-badge" style="font-size: 0.72rem; padding: 0.15rem 0.5rem; border-radius: 12px; background: rgba(148, 163, 184, 0.15); color: #94a3b8; font-weight: 500;">Sönülüdür</span>
+                                        <span id="app-autodeploy-badge" style="font-size: 0.72rem; padding: 0.15rem 0.5rem; border-radius: 12px; background: rgba(148, 163, 184, 0.15); color: #94a3b8; font-weight: 500;" data-i18n="core.12">Sönülüdür</span>
                                     </div>
                                     <small style="display: block; color: var(--text-secondary); font-size: 0.76rem; margin-top: 2px;">Yeni commit və ya yeni docker registry imici aşkarlandıqda avtomatik yenilənsin.</small>
                                 </div>
@@ -260,18 +258,18 @@
                             </div>
                             <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 1rem;">
                                 <div class="form-group" style="margin-bottom: 0;">
-                                    <label>Yoxlama İntervalı</label>
+                                    <label><span data-i18n="ui.11">Yoxlama İntervalı</span></label>
                                     <select id="app-autodeploy-interval" style="width: 100%;">
-                                        <option value="5">Hər 5 dəqiqədən bir</option>
-                                        <option value="15" selected>Hər 15 dəqiqədən bir (Tövsiyə)</option>
-                                        <option value="30">Hər 30 dəqiqədən bir</option>
-                                        <option value="60">Hər 1 saatdan bir</option>
-                                        <option value="360">Hər 6 saatdan bir</option>
-                                        <option value="1440">Hər 24 saatdan bir</option>
+                                        <option value="5" data-i18n="core.14">Hər 5 dəqiqədən bir</option>
+                                        <option value="15" selected data-i18n="core.15">Hər 15 dəqiqədən bir (Tövsiyə)</option>
+                                        <option value="30" data-i18n="core.16">Hər 30 dəqiqədən bir</option>
+                                        <option value="60" data-i18n="core.17">Hər 1 saatdan bir</option>
+                                        <option value="360" data-i18n="core.18">Hər 6 saatdan bir</option>
+                                        <option value="1440" data-i18n="core.19">Hər 24 saatdan bir</option>
                                     </select>
                                 </div>
                                 <div class="form-group" style="margin-bottom: 0;">
-                                    <label>Cavab Gözləmə Limiti (Saniyə)</label>
+                                    <label><span data-i18n="ui.12">Cavab Gözləmə Limiti (Saniyə)</span></label>
                                     <input type="number" id="app-autodeploy-timeout" min="3" max="60" value="10" placeholder="10">
                                 </div>
                             </div>
@@ -280,8 +278,8 @@
 
                 </div>
                 <div class="modal-actions" style="margin-top: 1rem; display: flex; justify-content: space-between; align-items: center;">
-                    <button type="button" class="btn btn-secondary" onclick="closeModal('app-modal')">Ləğv Et</button>
-                    <button type="submit" class="btn btn-primary" style="padding: 0.6rem 2rem; font-weight: 500;">Əlavə Et və Yadda Saxla</button>
+                    <button type="button" class="btn btn-secondary" onclick="closeModal('app-modal')"><span data-i18n="ui.13">Ləğv Et</span></button>
+                    <button type="submit" class="btn btn-primary" style="padding: 0.6rem 2rem; font-weight: 500;"><span data-i18n="ui.14">Əlavə Et və Yadda Saxla</span></button>
                 </div>
             </form>
         </div>
@@ -320,8 +318,9 @@
             </div>
 
             <div class="modal-actions">
-                <button type="button" class="btn btn-secondary" onclick="closeModal('github-modal')">Ləğv Et</button>
-                <button type="button" class="btn btn-primary" onclick="saveGithubToken()">Yadda Saxla</button>
+                <button type="button" class="btn btn-secondary" onclick="closeModal('github-modal')"><span data-i18n="ui.13">Ləğv Et</span></button>
+                <button type="button" id="gh-delete-btn" class="btn btn-secondary" style="display:none;color:#ff6b6b;border-color:rgba(255,85,85,0.4);" onclick="deleteGithubToken()">Tokeni Sil</button>
+                <button type="button" class="btn btn-primary" onclick="saveGithubToken()"><span data-i18n="ui.20">Yadda Saxla</span></button>
             </div>
         </div>
     </div>
@@ -331,8 +330,8 @@
         <div class="modal-card" style="max-width: 650px; width: 95%;">
             <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px;">
                 <div>
-                    <h2 style="margin: 0; font-size: 1.3rem;">🧩 Modullar Mərkəzi</h2>
-                    <p style="margin: 4px 0 0; font-size: 0.8rem; color: var(--text-secondary);">Serverləriniz üçün modulları buradan seçib quraşdırın</p>
+                    <h2 style="margin: 0; font-size: 1.3rem;"><span data-i18n="plugins.heading">🧩 Modullar Mərkəzi</span></h2>
+                    <p style="margin: 4px 0 0; font-size: 0.8rem; color: var(--text-secondary);"><span data-i18n="plugins.description">Serverləriniz üçün modulları buradan seçib quraşdırın</span></p>
                 </div>
             </div>
             <div id="plugins-list"
@@ -392,11 +391,14 @@
     <div id="help-modal" class="modal-backdrop">
         <div class="modal-card" style="max-width: 800px; width: 95%;">
             <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 15px;">
-                <h2 style="margin: 0;">📚 Kömək Mərkəzi və Versiya Tarixçəsi</h2>
+                <h2 style="margin: 0;">Kömək Mərkəzi</h2>
+                <button type="button" class="btn btn-secondary" onclick="closeModal('help-modal')">Bağla</button>
             </div>
             <div style="padding: 0;">
-                <div style="display: flex; border-bottom: 1px solid var(--card-border);">
-                    <button class="help-tab-btn active" onclick="switchHelpTab('help-changelog')"
+                <div style="display: flex; flex-wrap: wrap; border-bottom: 1px solid var(--card-border);">
+                    <button type="button" class="help-tab-btn" onclick="switchHelpTab('help-guide')"
+                        style="flex: 1; padding: 12px; background: transparent; border: none; cursor: pointer; color: var(--text-primary);">İstifadə təlimatı</button>
+                    <button class="help-tab-btn" onclick="switchHelpTab('help-changelog')"
                         style="flex: 1; padding: 12px; background: transparent; border: none; color: var(--text-primary); cursor: pointer; border-bottom: 2px solid var(--primary-color);">Yeniliklər
                         (Changelog)</button>
                     <button class="help-tab-btn" onclick="switchHelpTab('help-about')"
@@ -410,7 +412,24 @@
                         Server</button>
                 </div>
                 <div style="padding: 20px; max-height: 500px; overflow-y: auto;">
-                    <div id="help-changelog" class="help-tab-content">Yüklənir...</div>
+                    <div id="help-guide" class="help-tab-content" lang="az">
+                        <h3>İlk layihəni yayına al</h3>
+                        <ol>
+                            <li><strong>Paneli qur.</strong> İlk açılışda bu instansiyanın server konsolundakı birdəfəlik bootstrap tokenini, inzibatçı adını və öz parolunu daxil et. Sonrakı girişlərdə istifadəçi adı və parol kifayətdir.</li>
+                            <li><strong>Serveri qoş.</strong> <b>Açarlar</b> bölməsində SSH açarını əlavə et. <b>Serverlər</b> bölməsində Docker işləyən serverin ünvanını, SSH istifadəçisini və açarını seç. Yayından əvvəl serverin bağlantısını yoxla.</li>
+                            <li><strong>Mənbəni seç.</strong> <b>Layihələr → Yeni Layihə</b> bölməsində serveri və mənbəni seç. Git üçün depo ünvanını, branch-i və lazım gəlsə Dockerfile yolunu yaz. Hazır Docker imici üçün imic adını və konkret tag-i yaz. Özəl depo üçün giriş məlumatını uyğun <b>Açarlar</b> bölməsində saxla.</li>
+                            <li><strong>Portu və dəyişənləri qur.</strong> Tətbiqin konteyner daxilində dinlədiyi portu yaz. Məsələn, tətbiq 8080-də dinləyirsə, konfiqurasiyada 8080-i göstər. Tətbiqin tələb etdiyi məlumatları <b>Mühit Dəyişənləri (ENV)</b> bölməsinə əlavə et.</li>
+                            <li><strong>Yayına al və yoxla.</strong> <b>Qur və Yayına Al (Deploy)</b> düyməsini bas. Layihə detallarında statusu və loqları izlə. Yayım uğurlu olduqda tətbiqi öz ünvanından açıb cavabı yoxla.</li>
+                        </ol>
+                        <h3>Mövcud layihəni idarə et</h3><p>Modullar → MasterGateway → Quraşdır. Sonra Layihələr → layihəni aç → Ümumi → MasterGateway bölməsində boş port seçib Qoş düyməsini bas. Yerli keçidi aç. Ayır düyməsi yönləndirməni dayandırır.</p>
+                        <ul>
+                            <li><strong>Yayım problemi.</strong> Yığım vaxtı baş verən xəta üçün <b>Yığım Loqları</b>, konteyner açılıb sonra dayanırsa <b>Konteyner Runtime Loqları</b> bölməsinə bax. Aktiv yayımı tarixçədən ləğv edə bilərsən.</li>
+                            <li><strong>Konfiqurasiyanı dəyiş.</strong> Layihə detallarında mənbə və mühit dəyişənlərini yenilə. Dəyişikliyi tətbiq etmək üçün layihəni yenidən yayına al və cavabını yoxla.</li>
+                            <li><strong>Ehtiyat nüsxə.</strong> Dashboard-da <b>Verilənlər bazasının ehtiyat nüsxələri</b> bölməsindən yeni nüsxə yarat və tarixçəni gör. Bu nüsxə MasterDeploy-un öz SQLite bazasına aiddir. Tətbiqlərin ayrıca bazaları və Docker volume-ları üçün ayrıca nüsxə lazımdır. Paneldən bərpa və planlı nüsxələmə hələ mövcud deyil.</li>
+                            <li><strong>Paneli yenilə.</strong> Yeniləmədən əvvəl işlək imicin versiyasını qeyd et və ehtiyat nüsxə yarat. Yeni konteyner eyni data qovluğunu istifadə etməlidir ki, hesab, serverlər və layihələr saxlanılsın.</li>
+                        </ul>
+                    </div>
+                    <div id="help-changelog" class="help-tab-content" style="display: none;">Yüklənir...</div>
                     <div id="help-about" class="help-tab-content"
                         style="display: none; white-space: pre-wrap; line-height: 1.6; color: var(--text-secondary);">
                         Yüklənir...</div>
@@ -446,7 +465,7 @@
                 style="display:none; background: rgba(255,165,0,0.1); border: 1px solid rgba(255,165,0,0.3); border-radius: 8px; padding: 10px 12px; margin-bottom: 20px; font-size: 0.8rem; color: #ffaa00;">
             </div>
             <div style="display:flex; justify-content:flex-end; gap: 10px;">
-                <button type="button" id="confirm-card-no" class="btn btn-secondary" style="padding: 8px 20px;">Ləğv Et</button>
+                <button type="button" id="confirm-card-no" class="btn btn-secondary" style="padding: 8px 20px;"><span data-i18n="ui.13">Ləğv Et</span></button>
                 <button type="button" id="confirm-card-yes" class="btn btn-primary" style="padding: 8px 20px;">Təsdiqlə</button>
             </div>
         </div>
@@ -480,7 +499,7 @@
                 <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; gap: 12px; flex-wrap: wrap;">
                     <div style="display: flex; align-items: center; gap: 12px;">
                         <div style="margin: 0; font-size: 1.25rem; font-weight: 700; color: var(--text-primary); display: flex; align-items: center; gap: 8px;">
-                            📋 Fəaliyyət Jurnalı & Live Debug
+                            📋 <span data-i18n="activity.heading">Fəaliyyət Jurnalı & Live Debug</span>
                         </div>
                         <span id="activity-live-badge" class="live-stream-badge" title="Canlı izləmə aktivdir">
                             <span class="pulse-dot"></span> CANLI YAYIM
@@ -504,7 +523,7 @@
                 <!-- KPI İcmal Paneli -->
                 <div class="activity-kpi-container">
                     <div class="activity-kpi-card">
-                        <span class="activity-kpi-label">Ümumi Hadisələr</span>
+                        <span class="activity-kpi-label"><span data-i18n="activity.events">Ümumi Hadisələr</span></span>
                         <span id="stat-total-logs" class="activity-kpi-val">0</span>
                     </div>
                     <div class="activity-kpi-card" style="border-left: 3px solid #ff5252;">
@@ -530,7 +549,7 @@
                             <span style="position: absolute; left: 10px; top: 50%; transform: translateY(-50%); opacity: 0.5; font-size: 0.85rem;">🔍</span>
                         </div>
                         <button id="btn-autoscroll-toggle" class="btn btn-secondary" onclick="toggleActivityAutoScroll()" style="padding: 7px 11px; font-size: 0.78rem; white-space: nowrap;" title="Son loqa avto-sürüşdürmə">
-                            ⬇️ <span id="autoscroll-text">Avto-Scroll: Açıq</span>
+                            ⬇️ <span id="autoscroll-text"><span data-i18n="activity.scroll">Avto-Scroll: Açıq</span></span>
                         </button>
                     </div>
 
@@ -538,7 +557,7 @@
                     <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap;">
                         <!-- Səviyyələr (Severity) -->
                         <div style="display: flex; gap: 6px; flex-wrap: wrap;">
-                            <span class="activity-filter-pill active" data-filter-type="level" data-filter-val="all" onclick="setActivityFilter('level', 'all')">Hamısı</span>
+                            <span class="activity-filter-pill active" data-filter-type="level" data-filter-val="all" onclick="setActivityFilter('level', 'all')"><span data-i18n="activity.all">Hamısı</span></span>
                             <span class="activity-filter-pill" data-filter-type="level" data-filter-val="error" onclick="setActivityFilter('level', 'error')" style="color: #ff5252;">❌ Xətalar</span>
                             <span class="activity-filter-pill" data-filter-type="level" data-filter-val="warning" onclick="setActivityFilter('level', 'warning')" style="color: #ffb86c;">⚠️ Xəbərdarlıq</span>
                             <span class="activity-filter-pill" data-filter-type="level" data-filter-val="success" onclick="setActivityFilter('level', 'success')" style="color: #69f0ae;">✅ Uğurlu</span>
@@ -546,7 +565,7 @@
                         </div>
                         <!-- Modullar (Modules) -->
                         <div style="display: flex; gap: 6px; flex-wrap: wrap;">
-                            <span class="activity-filter-pill active" data-filter-type="module" data-filter-val="all" onclick="setActivityFilter('module', 'all')">Bütün Sahələr</span>
+                            <span class="activity-filter-pill active" data-filter-type="module" data-filter-val="all" onclick="setActivityFilter('module', 'all')"><span data-i18n="activity.areas">Bütün Sahələr</span></span>
                             <span class="activity-filter-pill" data-filter-type="module" data-filter-val="apps" onclick="setActivityFilter('module', 'apps')">📦 Layihələr</span>
                             <span class="activity-filter-pill" data-filter-type="module" data-filter-val="servers" onclick="setActivityFilter('module', 'servers')">🖥️ Serverlər</span>
                             <span class="activity-filter-pill" data-filter-type="module" data-filter-val="deploy" onclick="setActivityFilter('module', 'deploy')">🚀 Deploy</span>
@@ -557,7 +576,7 @@
 
                 <!-- 1. Vizuallaşdırılmış Kart Görünüşü -->
                 <div id="activity-cards-view" style="flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; padding-right: 4px; padding-bottom: 6px; min-height: 0;">
-                    <div style="font-size: 0.8rem; color: var(--text-secondary); text-align: center; padding: 25px; opacity: 0.5;">Yüklənir...</div>
+                    <div style="font-size: 0.8rem; color: var(--text-secondary); text-align: center; padding: 25px; opacity: 0.5;"><span data-i18n="activity.loading">Yüklənir...</span></div>
                 </div>
 
                 <!-- 2. Terminal / Live Debug Console Görünüşü -->
@@ -571,7 +590,7 @@
                         <button class="btn btn-secondary" onclick="clearActivityLogs()" style="color: var(--danger-color) !important; font-size: 0.8rem;">🧹 Jurnalı Təmizlə</button>
                         <button class="btn btn-secondary" onclick="copyCurrentSectionLogs()" style="font-size: 0.8rem;">📋 Loqları Kopyala</button>
                     </div>
-                    <button class="btn btn-secondary" onclick="closeModal('activity-log-modal')" style="font-size: 0.8rem;">Bağla</button>
+                    <button class="btn btn-secondary" onclick="closeModal('activity-log-modal')" style="font-size: 0.8rem;"><span data-i18n="common.close">Bağla</span></button>
                 </div>
             </div>
         </div>
@@ -806,18 +825,18 @@
                         <!-- Main Required Settings Card -->
                         <div class="accordion-section"
                             style="background: var(--card-bg); border: 1px solid var(--card-border); border-radius: 12px; padding: 1.2rem;">
-                            <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 1rem;">
-                                <div class="form-group" style="margin-bottom: 0;">
-                                    <label style="font-weight: 500;">Service Name <span style="color: var(--danger-color);">*</span></label>
+                            <div class="uc-wiz-main-grid">
+                                <div class="form-group">
+                                    <label>Service Name <span style="color: var(--danger-color);">*</span></label>
                                     <input type="text" id="wiz-app-name" placeholder="Məs: my-web-app">
                                 </div>
-                                <div class="form-group" style="margin-bottom: 0;">
-                                    <label style="font-weight: 500;">Daxili Port <span style="color: var(--danger-color);">*</span></label>
+                                <div class="form-group">
+                                    <label><span data-i18n="ui.1">Daxili Port</span> <span style="color: var(--danger-color);">*</span></label>
                                     <input type="number" id="wiz-app-port" value="8080">
                                 </div>
-                                <div class="form-group" style="margin-bottom: 0;">
-                                    <label style="font-weight: 500;">Hədəf Server <span style="color: var(--danger-color);">*</span></label>
-                                    <select id="wiz-app-server" style="background: #12141e;"
+                                <div class="form-group">
+                                    <label><span data-i18n="ui.2">Hədəf Server</span> <span style="color: var(--danger-color);">*</span></label>
+                                    <select id="wiz-app-server"
                                         onchange="updateServerStatsAdvisor('wiz-app-server', 'wiz-server-advisor', 'wiz-app-memory', 'wiz-app-cpu')">
                                         <!-- Server list loaded here -->
                                     </select>
@@ -839,12 +858,12 @@
                                     <span>Mənbə və Yayım Tipi (Source)</span>
                                 </h3>
                                 <span class="accordion-icon toggle-text-btn"
-                                    style="font-size: 0.75rem; font-weight: 500; background: rgba(255,255,255,0.06); padding: 0.25rem 0.65rem; border-radius: 6px; color: var(--text-secondary); transition: all 0.2s ease;">Göstər</span>
+                                    style="font-size: 0.75rem; font-weight: 500; background: rgba(255,255,255,0.06); padding: 0.25rem 0.65rem; border-radius: 6px; color: var(--text-secondary); transition: all 0.2s ease;" data-i18n="core.1">Göstər</span>
                             </div>
                             <div id="wiz-source-content" class="accordion-content"
                                 style="display: none; flex-direction: column; padding: 1.1rem; border-top: 1px solid var(--card-border); gap: 0.8rem;">
                                 <div class="form-group" style="margin-bottom: 0;">
-                                    <label style="font-size: 0.8rem;">Yayım Növü (Deploy Type)</label>
+                                    <label style="font-size: 0.8rem;"><span data-i18n="ui.3">Yayım Növü (Deploy Type)</span></label>
                                     <select id="wiz-deploy-type" onchange="toggleDeployTypeFields('wiz')">
                                         <option value="git">Git Repository (Build edilsin)</option>
                                         <option value="image">Hazır Registry İmic (Pull edilsin)</option>
@@ -854,7 +873,7 @@
                                 <!-- Registry Image Inputs -->
                                 <div id="wiz-image-inputs" style="display: none;">
                                     <div class="form-group" style="margin-bottom: 0;">
-                                        <label style="font-size: 0.8rem;">Docker Registry İmic Linki (Registry Image)</label>
+                                        <label style="font-size: 0.8rem;"><span data-i18n="ui.4">Docker Registry İmic Linki (Registry Image)</span></label>
                                         <input type="text" id="wiz-registry-image"
                                             placeholder="Məs: ghcr.io/kral14/new-api:latest">
                                     </div>
@@ -863,8 +882,8 @@
                                 <div id="wiz-git-section-wrapper" style="display: flex; flex-direction: column; gap: 0.8rem;">
                                     <div class="form-group" style="margin-bottom: 0;">
                                         <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;">
-                                            <label style="font-size: 0.8rem; font-weight: 600; color: #38bdf8;">🐱 GitHub Repozitoriyalarınız</label>
-                                            <button type="button" class="btn btn-secondary btn-xs" onclick="loadWizGithubRepos(true)" style="padding: 2px 8px; font-size: 0.72rem; cursor: pointer; border-radius: 4px;">🔄 Yenilə</button>
+                                            <label style="font-size: 11.5px; font-weight: 600; color: #38bdf8;">GitHub Repozitoriyalarınız</label>
+                                            <button type="button" class="btn btn-secondary btn-xs" onclick="loadWizGithubRepos(true)">Yenilə</button>
                                         </div>
                                         <select id="wiz-repo-select" onchange="handleWizRepoSelectChange(this)" style="background: var(--bg-dark); color: #fff; border: 1px solid var(--card-border); padding: 8px 12px; border-radius: 6px; width: 100%; font-size: 0.85rem;">
                                             <option value="">Repozitoriyalar yüklənir...</option>
@@ -892,7 +911,7 @@
                                     <span>Mühit Dəyişənləri (ENV)</span>
                                 </h3>
                                 <span class="accordion-icon toggle-text-btn"
-                                    style="font-size: 0.75rem; font-weight: 500; background: rgba(255,255,255,0.06); padding: 0.25rem 0.65rem; border-radius: 6px; color: var(--text-secondary); transition: all 0.2s ease;">Göstər</span>
+                                    style="font-size: 0.75rem; font-weight: 500; background: rgba(255,255,255,0.06); padding: 0.25rem 0.65rem; border-radius: 6px; color: var(--text-secondary); transition: all 0.2s ease;" data-i18n="core.1">Göstər</span>
                             </div>
                             <div id="wiz-env-content" class="accordion-content"
                                 style="display: none; flex-direction: column; padding: 1.1rem; border-top: 1px solid var(--card-border);">
@@ -903,7 +922,7 @@
                                 <button type="button" class="btn btn-secondary btn-sm" onclick="addWizEnvVarRow()"
                                     style="padding: 0.35rem 0.85rem; font-size: 0.78rem; font-weight: 500; border-radius: 6px; align-self: flex-start; display: inline-flex; align-items: center; gap: 4px;">
                                     <svg style="width: 12px; height: 12px; stroke: currentColor; fill: none; stroke-width: 2;" viewBox="0 0 24 24"><line x1="12" x2="12" y1="5" y2="19"/><line x1="5" x2="19" y1="12" y2="12"/></svg>
-                                    <span>Əlavə Et</span>
+                                    <span><span data-i18n="ui.65">Əlavə Et</span></span>
                                 </button>
                             </div>
                         </div>
@@ -918,17 +937,17 @@
                                     <span>Resurs Limitləri (RAM & CPU)</span>
                                 </h3>
                                 <span class="accordion-icon toggle-text-btn"
-                                    style="font-size: 0.75rem; font-weight: 500; background: rgba(255,255,255,0.06); padding: 0.25rem 0.65rem; border-radius: 6px; color: var(--text-secondary); transition: all 0.2s ease;">Göstər</span>
+                                    style="font-size: 0.75rem; font-weight: 500; background: rgba(255,255,255,0.06); padding: 0.25rem 0.65rem; border-radius: 6px; color: var(--text-secondary); transition: all 0.2s ease;" data-i18n="core.1">Göstər</span>
                             </div>
                             <div id="wiz-resources-content" class="accordion-content"
                                 style="display: none; flex-direction: column; padding: 1.1rem; border-top: 1px solid var(--card-border); gap: 0.8rem;">
                                 <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 1rem;">
                                     <div class="form-group" style="margin-bottom: 0;">
-                                        <label style="font-size: 0.8rem;">RAM Limiti (Məs: 512m, 1g)</label>
+                                        <label style="font-size: 0.8rem;"><span data-i18n="ui.9">RAM Limiti (Məs: 512m, 1g)</span></label>
                                         <input type="text" id="wiz-app-memory" placeholder="Limitsiz (Boş saxlayın)">
                                     </div>
                                     <div class="form-group" style="margin-bottom: 0;">
-                                        <label style="font-size: 0.8rem;">CPU Limiti (Məs: 0.5, 1)</label>
+                                        <label style="font-size: 0.8rem;"><span data-i18n="ui.10">CPU Limiti (Məs: 0.5, 1)</span></label>
                                         <input type="number" step="0.1" min="0.1" id="wiz-app-cpu"
                                             placeholder="Limitsiz (Boş saxlayın)">
                                     </div>
@@ -939,183 +958,8 @@
                             </div>
                         </div>
 
-                        <!-- Accordion 4: Cloudflare Tunnel & External Access -->
-                        <div class="accordion-section"
-                            style="background: rgba(255,255,255,0.015); border: 1px solid var(--card-border); border-radius: 10px; overflow: hidden; display: flex; flex-direction: column;">
-                            <div class="accordion-header" onclick="toggleAccordion('wiz-tunnel-content', this)"
-                                style="padding: 0.75rem 1.1rem; cursor: pointer; display: flex; justify-content: space-between; align-items: center; background: rgba(255,255,255,0.02); transition: background 0.2s;">
-                                <h3 style="font-size: 0.85rem; font-weight: 500; margin: 0; display: flex; align-items: center; gap: 0.6rem; color: #f1f5f9;">
-                                    <svg style="width: 15px; height: 15px; stroke: #00d2ff; fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round;" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/></svg>
-                                    <span>Xarici Tünel və İctimai Giriş (Cloudflare Tunnel)</span>
-                                </h3>
-                                <span class="accordion-icon toggle-text-btn"
-                                    style="font-size: 0.75rem; font-weight: 500; background: rgba(255,255,255,0.06); padding: 0.25rem 0.65rem; border-radius: 6px; color: var(--text-secondary); transition: all 0.2s ease;">Göstər</span>
-                            </div>
-                            <div id="wiz-tunnel-content" class="accordion-content"
-                                style="display: none; flex-direction: column; padding: 1.1rem; border-top: 1px solid var(--card-border); gap: 0.8rem;">
-                                <div class="form-group" style="margin-bottom: 0;">
-                                    <label style="font-size: 0.8rem;">Tünel Seçimi</label>
-                                    <select id="wiz-tunnel-mode" onchange="toggleWizardTunnelMode()" style="background: #12141e;">
-                                        <option value="none">Tünel aktiv edilməsin (Yalnız daxili port)</option>
-                                        <option value="shared">Mövcud Tünelə Qoş (Ortaq / Shared Tünel)</option>
-                                        <option value="dedicated">Yeni Dedicated Tünel Yarat</option>
-                                    </select>
-                                </div>
-
-                                <div id="wiz-existing-tunnel-group" style="display: none;">
-                                    <div class="form-group" style="margin-bottom: 0;">
-                                        <label style="font-size: 0.8rem;">Mövcud Tünellər</label>
-                                        <select id="wiz-selected-tunnel" style="background: #12141e;">
-                                            <option value="">-- Tünellər yüklənir... --</option>
-                                        </select>
-                                        <small style="color: var(--text-secondary); display: block; margin-top: 4px; font-size: 0.75rem;">
-                                            Seçilmiş serverdə çalışan ortaq tünellər.
-                                        </small>
-                                    </div>
-                                </div>
-
-                                <div id="wiz-new-tunnel-group" style="display: none;">
-                                    <div class="form-group" style="margin-bottom: 0;">
-                                        <label style="font-size: 0.8rem;">Yeni Tünel Adı</label>
-                                        <input type="text" id="wiz-new-tunnel-name" placeholder="Məs: tunnel-prod və ya my-app-tunnel">
-                                    </div>
-                                </div>
-                            </div>
-                        </div>
                     </form>
                 </div>
-            </div>
-        </div>
-    </div>
-
-    <!-- Cloudflare Setup Modal -->
-    <div id="cloudflare-setup-modal" class="modal-backdrop">
-        <div class="modal-card" style="max-width: 500px; width: 95%;">
-            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px;">
-                <div>
-                    <h2 style="margin: 0; font-size: 1.3rem;">☁️ Cloudflare Tünel Sazlamaları</h2>
-                    <p style="margin: 4px 0 0; font-size: 0.8rem; color: var(--text-secondary);">Ortaq tünel verilənlər
-                        bazası (KV) nizamlamaları</p>
-                </div>
-            </div>
-
-            <div id="cf-connection-status"
-                style="margin-bottom: 1.5rem; padding: 10px; background: rgba(255,255,255,0.02); border: 1px solid var(--card-border); border-radius: 8px; display: flex; align-items: center; gap: 10px;">
-                <div id="cf-connection-indicator" class="status-indicator"
-                    style="width: 10px; height: 10px; border-radius: 50%; background: #ffb86c;"></div>
-                <span id="cf-connection-text"
-                    style="font-size: 0.85rem; color: #ffb86c; font-weight: 500;">Yoxlanılır...</span>
-            </div>
-
-            <div class="form-group">
-                <label>Cloudflare API Token (Edit KV yetkisi olmalıdır)</label>
-                <input type="text" id="cf-api-token" required placeholder="Bearer Token..."
-                    style="font-family: monospace;">
-            </div>
-            <div class="form-group" style="margin-top: 1rem;">
-                <label>Cloudflare Account ID</label>
-                <input type="text" id="cf-account-id" required placeholder="Account ID..."
-                    style="font-family: monospace;">
-            </div>
-            <div class="form-group" style="margin-top: 1rem;">
-                <label>Cloudflare KV Namespace ID (TUNNEL_DB)</label>
-                <input type="text" id="cf-kv-id" required placeholder="KV ID..." style="font-family: monospace;">
-            </div>
-
-
-            <div class="modal-actions" style="display: flex; justify-content: flex-end; gap: 10px; margin-top: 20px;">
-                <button class="btn btn-secondary" onclick="closeModal('cloudflare-setup-modal')">Ləğv Et</button>
-                <button class="btn btn-primary" onclick="submitCloudflareSettings()">Yadda Saxla</button>
-            </div>
-        </div>
-    </div>
-
-    <!-- Cloudflare Help Modal -->
-    <div id="cloudflare-help-modal" class="modal-backdrop">
-        <div class="modal-card"
-            style="max-width: 600px; width: 95%; max-height: 85vh; overflow-y: auto; padding: 25px;">
-            <div
-                style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px; border-bottom: 1px solid var(--card-border); padding-bottom: 12px;">
-                <div>
-                    <h2 style="margin: 0; font-size: 1.3rem; color: var(--accent-color);">📖 Cloudflare Worker & Tünel
-                        Quraşdırma Təlimatı</h2>
-                    <p style="margin: 4px 0 0; font-size: 0.8rem; color: var(--text-secondary);">Addım-addım tünelin
-                        sabit linkə bağlanması</p>
-                </div>
-            </div>
-
-            <div
-                style="font-size: 0.9rem; line-height: 1.6; color: #cbd5e1; display: flex; flex-direction: column; gap: 15px;">
-                <div>
-                    <strong style="color: #fff; font-size: 0.95rem;">1. Cloudflare KV Yaradılması:</strong>
-                    <p style="margin: 4px 0 0 15px;">Cloudflare panelində <strong>Workers & Pages -> KV -> Create
-                            Namespace</strong> bölməsinə daxil olub <code>TUNNEL_DB</code> adında bir verilənlər bazası
-                        (KV) yaradın və ID-sini kopyalayıb panelimizin sazlamalarına yazın.</p>
-                </div>
-
-                <div>
-                    <strong style="color: #fff; font-size: 0.95rem;">2. Cloudflare Worker Yaradılması:</strong>
-                    <p style="margin: 4px 0 0 15px;"><strong>Workers & Pages -> Overview -> Create Application</strong>
-                        bölməsindən yeni Worker yaradın (məs: <code>yeni-test</code>) və aşağıdakı kodu kopyalayaraq
-                        daxilinə yapışdırın:</p>
-
-                    <div style="position: relative; margin-top: 10px;">
-                        <button onclick="copyWorkerCodeToClipboard(this)"
-                            style="position: absolute; right: 10px; top: 10px; background: var(--accent-color); color: #000; border: none; padding: 4px 8px; border-radius: 4px; font-size: 0.75rem; font-weight: bold; cursor: pointer; transition: 0.2s;">📋
-                            Kopyala</button>
-                        <pre id="worker-code-template"
-                            style="background: #090a0f; border: 1px solid var(--card-border); padding: 12px; border-radius: 8px; font-family: monospace; font-size: 0.8rem; overflow-x: auto; max-height: 250px; color: #39ff14; white-space: pre;">export default {
-  async fetch(request, env, ctx) {
-    // Layihə adı DƏQİQ MasterDeploy panelindəki ilə eyni olmalıdır
-    const APP_NAME = "yeni-test"; 
-
-    // KV-dən canlı linki oxuyuruq
-    const liveUrl = await env.TUNNEL_DB.get(APP_NAME);
-
-    if (!liveUrl) {
-      return new Response(`[MasterDeploy] '${APP_NAME}' üçün aktiv tünel tapılmadı. Zəhmət olmasa panelinizdən tüneli başladın.`, {
-        status: 503,
-        headers: { "Content-Type": "text/plain; charset=UTF-8" }
-      });
-    }
-
-    // Sorğunu canlı linkə yönləndiririk
-    const url = new URL(request.url);
-    const targetUrl = url.href.replace(url.origin, liveUrl.trim());
-
-    const modifiedRequest = new Request(targetUrl, {
-      method: request.method,
-      headers: request.headers,
-      body: request.body,
-      redirect: 'manual'
-    });
-
-    return fetch(modifiedRequest);
-  }
-}</pre>
-                    </div>
-                </div>
-
-                <div>
-                    <strong style="color: #fff; font-size: 0.95rem;">3. KV Binding (Ən Vacib Addım):</strong>
-                    <p style="margin: 4px 0 0 15px;">Yaratdığınız Worker-in <strong>Settings -> Variables -> KV
-                            Namespace Bindings</strong> bölməsinə daxil olun. <strong>Add Binding</strong> deyərək
-                        Variable Name hissəsinə DƏQİQ <code>TUNNEL_DB</code> yazın, KV Namespace olaraq isə yaratdığınız
-                        <code>TUNNEL_DB</code> bazasını seçib yadda saxlayın.</p>
-                </div>
-
-                <div>
-                    <strong style="color: #fff; font-size: 0.95rem;">4. Tüneli Başlatmaq:</strong>
-                    <p style="margin: 4px 0 0 15px;">Panelimizdən layihə üçün <strong>Tünel Al</strong> düyməsini
-                        sıxaraq tüneli başladın. 5-10 saniyə sonra Worker linkinizə daxil olduqda saytınız artıq
-                        internetdə canlı olaraq açılacaqdır!</p>
-                </div>
-            </div>
-
-            <div
-                style="display: flex; justify-content: flex-end; margin-top: 25px; border-top: 1px solid var(--card-border); padding-top: 15px;">
-                <button class="btn btn-primary" onclick="closeModal('cloudflare-help-modal')"
-                    style="padding: 8px 20px;">Bağladım, Hazırdır!</button>
             </div>
         </div>
     </div>
@@ -1153,7 +997,7 @@
                 </div>
 
                 <div style="display: flex; justify-content: flex-end; gap: 0.8rem; border-top: 1px solid rgba(255,255,255,0.08); padding-top: 1rem;">
-                    <button type="button" class="btn btn-secondary" onclick="closeModal('server-conn-modal')">Ləğv Et</button>
+                    <button type="button" class="btn btn-secondary" onclick="closeModal('server-conn-modal')"><span data-i18n="ui.13">Ləğv Et</span></button>
                     <button type="submit" class="btn btn-primary" style="background: linear-gradient(135deg, #7c3aed, #00d2ff); border: none;">Yadda Saxla Və Bağlantını Yoxla</button>
                 </div>
             </form>
@@ -1263,7 +1107,7 @@
                 <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
                     <span style="font-size: 0.8rem; color: var(--text-secondary); font-weight: 600;">💻 Canlı Təmizləmə Terminalı:</span>
                     <div style="display: flex; align-items: center; gap: 8px;">
-                        <span id="clean-terminal-status" style="font-size: 0.75rem; color: #64748b; margin-right: 4px;">Gözlənilir</span>
+                        <span id="clean-terminal-status" style="font-size: 0.75rem; color: #64748b; margin-right: 4px;"><span data-i18n="ui.54">Gözlənilir</span></span>
                         <button type="button" onclick="copyCleanTerminalLogs()" class="btn btn-secondary btn-xs" title="Terminal loqlarını kopyala" style="padding: 3px 8px; font-size: 0.73rem; display: inline-flex; align-items: center; gap: 4px; border-radius: 5px; background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.15); color: #e2e8f0; cursor: pointer; transition: all 0.2s ease;">
                             📋 Kopyala
                         </button>
@@ -1287,76 +1131,6 @@
                     <span>🧹 Təmizləməyə Başla</span>
                 </button>
             </div>
-        </div>
-    </div>
-
-    <!-- Create Tunnel Modal -->
-    <div id="create-tunnel-modal" class="modal-backdrop">
-        <div class="modal-card" style="max-width: 520px;">
-            <h2>🌐 Yeni Tünel Yarat</h2>
-            <form id="create-tunnel-form" novalidate onsubmit="handleCreateTunnelSubmit(event)">
-                <input type="hidden" id="tun-server-id">
-                <div class="modal-body" style="display: flex; flex-direction: column; gap: 1rem;">
-                    <div class="form-group">
-                        <label style="font-size: 0.85rem; font-weight: 600;">Hədəf Server (VM)</label>
-                        <input type="text" id="tun-server-display" readonly style="background: rgba(255,255,255,0.05); color: #94a3b8; border: 1px solid var(--card-border); padding: 8px 12px; border-radius: 6px; width: 100%;">
-                    </div>
-                    <div class="form-group">
-                        <label style="font-size: 0.85rem; font-weight: 600;">Tünel Adı</label>
-                        <input type="text" id="tun-name" placeholder="Məs: Tunel-B və ya Api-Tuneli" required style="background: var(--bg-dark); color: #fff; border: 1px solid var(--card-border); padding: 8px 12px; border-radius: 6px; width: 100%;">
-                        <small style="color: var(--text-secondary); font-size: 0.75rem; margin-top: 4px; display: block;">Bu VM daxilində unikal ad daxil edin (məs: Tunel-B, Xidmet-Tuneli).</small>
-                    </div>
-                    <div class="form-group">
-                        <label style="font-size: 0.85rem; font-weight: 600;">Tünel Rejimi</label>
-                        <select id="tun-type" style="background: var(--bg-dark); color: #fff; border: 1px solid var(--card-border); padding: 8px 12px; border-radius: 6px; width: 100%;">
-                            <option value="shared">🔗 Ortaq Tünel (Shared - Tövsiyə olunur, RAM-a qənaət edir)</option>
-                            <option value="dedicated">✨ Ayrı Tünel (Dedicated - Yalnız xüsusi layihə üçün izolyasiya)</option>
-                        </select>
-                        <small style="color: var(--text-secondary); font-size: 0.75rem; margin-top: 4px; display: block;">
-                            Ortaq rejimdə bir VM daxilində birdən çox layihə eyni tuneli və portları paylaşa bilər.
-                        </small>
-                    </div>
-                </div>
-                <div class="modal-actions" style="display: flex; justify-content: flex-end; gap: 8px; margin-top: 1.2rem; border-top: 1px solid rgba(255,255,255,0.08); padding-top: 1rem;">
-                    <button type="button" class="btn btn-secondary" onclick="closeModal('create-tunnel-modal')">Ləğv Et</button>
-                    <button type="submit" class="btn btn-primary" style="background: linear-gradient(135deg, #7c3aed, #00d2ff); border: none; font-weight: 600; padding: 0.55rem 1.4rem;">
-                        🚀 Tüneli Yarat
-                    </button>
-                </div>
-            </form>
-        </div>
-    </div>
-
-    <!-- Attach Route Modal -->
-    <div id="attach-route-modal" class="modal-backdrop">
-        <div class="modal-card" style="max-width: 520px;">
-            <h2>🔗 Tünelə Layihə Qoş</h2>
-            <form id="attach-route-form" novalidate onsubmit="handleAttachRouteSubmit(event)">
-                <input type="hidden" id="attach-tunnel-id">
-                <input type="hidden" id="attach-server-id">
-                <div class="modal-body" style="display: flex; flex-direction: column; gap: 1rem;">
-                    <div class="form-group">
-                        <label style="font-size: 0.85rem; font-weight: 600;">Seçilmiş Tünel</label>
-                        <input type="text" id="attach-tunnel-name" readonly style="background: rgba(255,255,255,0.05); color: #38bdf8; font-weight: 600; border: 1px solid var(--card-border); padding: 8px 12px; border-radius: 6px; width: 100%;">
-                    </div>
-                    <div class="form-group">
-                        <label style="font-size: 0.85rem; font-weight: 600;">Bu Serverdəki Layihə</label>
-                        <select id="attach-app-select" onchange="updateAttachTargetPort(this)" style="background: var(--bg-dark); color: #fff; border: 1px solid var(--card-border); padding: 8px 12px; border-radius: 6px; width: 100%;">
-                            <!-- Dinamik doldurulacaq -->
-                        </select>
-                    </div>
-                    <div class="form-group">
-                        <label style="font-size: 0.85rem; font-weight: 600;">Daxili Port (Target Port)</label>
-                        <input type="number" id="attach-target-port" value="8080" placeholder="8080" required style="background: var(--bg-dark); color: #fff; border: 1px solid var(--card-border); padding: 8px 12px; border-radius: 6px; width: 100%;">
-                    </div>
-                </div>
-                <div class="modal-actions" style="display: flex; justify-content: flex-end; gap: 8px; margin-top: 1.2rem; border-top: 1px solid rgba(255,255,255,0.08); padding-top: 1rem;">
-                    <button type="button" class="btn btn-secondary" onclick="closeModal('attach-route-modal')">Ləğv Et</button>
-                    <button type="submit" class="btn btn-primary" style="background: linear-gradient(135deg, #10b981, #06b6d4); border: none; font-weight: 600; padding: 0.55rem 1.4rem;">
-                        Bağla & Aktivləşdir
-                    </button>
-                </div>
-            </form>
         </div>
     </div>
 
@@ -1393,14 +1167,14 @@
                                 title="Xarici giriş statusu (DBeaver / Python üçün). Klikləyərək aça və ya bağlaya bilərsiniz"
                                 style="height: 26px; padding: 0 10px; font-size: 0.72rem; font-weight: 500; border-radius: 5px; display: inline-flex; align-items: center; gap: 6px; cursor: pointer; transition: all 0.2s; border: 1px solid rgba(255,255,255,0.1); background: rgba(0,0,0,0.4);">
                             <span id="pg-port-dot" style="width: 7px; height: 7px; border-radius: 50%; background: #94a3b8;"></span>
-                            <span id="pg-port-text">Port 5432: Yoxlanılır</span>
+                            <span id="pg-port-text"><span data-i18n="pg.portChecking">Port 5432: Yoxlanılır</span></span>
                         </button>
                     </div>
 
                     <div id="pg-install-action-wrapper" style="display: none;">
                         <button type="button" class="btn btn-primary" onclick="installPgEngineOnServer()" id="pg-install-btn" style="height: 26px; padding: 0 8px; font-size: 0.72rem; background: #059669; border: none; display: inline-flex; align-items: center; gap: 4px;">
                             <i data-lucide="download" style="width: 11px; height: 11px;"></i>
-                            <span>Quraşdır</span>
+                            <span><span data-i18n="pg.install">Quraşdır</span></span>
                         </button>
                     </div>
                 </div>
@@ -1409,7 +1183,7 @@
                 <div id="pg-create-section" style="display: none; align-items: center; gap: 6px;">
                     <div style="display: flex; align-items: center; background: rgba(0,0,0,0.35); border: 1px solid rgba(59,130,246,0.3); border-radius: 5px; padding: 0 8px; height: 26px;">
                         <i data-lucide="plus-circle" style="width: 11px; height: 11px; color: #60a5fa; margin-right: 5px;"></i>
-                        <input type="text" id="pg-new-app-name" placeholder="Layihə adı (məs: floorgame)" 
+                        <input type="text" id="pg-new-app-name" placeholder="Layihə adı (məs: floorgame)" data-i18n-placeholder="pg.projectPlaceholder" 
                                onkeydown="if(event.key==='Enter') generateNewPgDatabase()"
                                style="height: 22px; width: 170px; background: transparent; border: none; color: #fff; font-size: 0.73rem; outline: none;">
                     </div>
@@ -1417,7 +1191,7 @@
                     <button type="button" class="btn btn-primary" onclick="generateNewPgDatabase()" id="pg-generate-btn" 
                             style="height: 26px; padding: 0 10px; font-weight: 500; font-size: 0.73rem; display: inline-flex; align-items: center; gap: 4px; background: #2563eb; border: none; border-radius: 5px; white-space: nowrap;">
                         <i data-lucide="sparkles" style="width: 11px; height: 11px;"></i>
-                        <span>Yarat</span>
+                        <span><span data-i18n="pg.create">Yarat</span></span>
                     </button>
                 </div>
             </div>
@@ -1437,7 +1211,7 @@
                         <button type="button" class="btn btn-primary" onclick="copyResultConnStr()" id="pg-copy-result-btn" 
                                 style="height: 24px; padding: 0 8px; background: #10b981; border: none; font-size: 0.72rem; font-weight: 500; display: inline-flex; align-items: center; gap: 3px;">
                             <i data-lucide="copy" style="width: 10px; height: 10px;"></i>
-                            <span>Kopyala</span>
+                            <span><span data-i18n="pg.copy">Kopyala</span></span>
                         </button>
                         <button type="button" onclick="document.getElementById('pg-result-box').style.display='none'" style="border:none; background:transparent; color:#94a3b8; cursor:pointer; padding: 0 4px; display: inline-flex; align-items: center;">
                             <i data-lucide="x" style="width: 12px; height: 12px;"></i>
@@ -1451,17 +1225,17 @@
                 <table style="width: 100%; border-collapse: collapse; font-size: 0.75rem; text-align: left;">
                     <thead>
                         <tr style="background: rgba(255,255,255,0.02); border-bottom: 1px solid var(--card-border); color: #64748b; font-size: 0.68rem; text-transform: uppercase; letter-spacing: 0.5px;">
-                            <th style="padding: 5px 8px; width: 110px;">Layihə</th>
-                            <th style="padding: 5px 8px; width: 140px;">Baza / User</th>
+                            <th style="padding: 5px 8px; width: 110px;"><span data-i18n="pg.project">Layihə</span></th>
+                            <th style="padding: 5px 8px; width: 140px;"><span data-i18n="pg.databaseUser">Baza / User</span></th>
                             <th style="padding: 5px 8px; width: 50px;">Port</th>
-                            <th style="padding: 5px 8px; min-width: 380px;">Connection String</th>
-                            <th style="padding: 5px 8px; width: 60px; text-align: right;">Sil</th>
+                            <th style="padding: 5px 8px; min-width: 380px;"><span data-i18n="pg.connection">Connection String</span></th>
+                            <th style="padding: 5px 8px; width: 60px; text-align: right;"><span data-i18n="ui.59"><span data-i18n="ui.59">Sil</span></span></th>
                         </tr>
                     </thead>
                     <tbody id="pg-databases-tbody">
                         <tr>
                             <td colspan="5" style="padding: 16px; text-align: center; color: var(--text-secondary); font-size: 0.75rem;">
-                                Məlumatlar yüklənir...
+                                <span data-i18n="pg.loading">Məlumatlar yüklənir...</span>
                             </td>
                         </tr>
                     </tbody>
@@ -1471,9 +1245,55 @@
             <!-- Alt məlumat (incə zolaq) -->
             <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 6px; padding: 0 2px; font-size: 0.68rem; color: #64748b;">
                 <span id="pg-db-count-badge">0 baza</span>
-                <span>🔒 Default olaraq IP və şifrələr gizlidir. Göz və ya detal ilə aça bilərsiniz.</span>
+                <span><span data-i18n="pg.private">🔒 Default olaraq IP və şifrələr gizlidir. Göz və ya detal ilə aça bilərsiniz.</span></span>
             </div>
 
         </div>
     </div>
 
+
+<div id="server-host-key-modal" class="modal-backdrop">
+    <div class="modal-card" style="width: 560px; max-width: 92vw; border: 1px solid var(--card-border); background: var(--card-bg); border-radius: 12px; padding: 1.5rem; box-shadow: 0 10px 30px rgba(0,0,0,0.5);">
+        <div class="modal-header" style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 1rem; border-bottom: 1px solid rgba(255,255,255,0.08); padding-bottom: 0.8rem;">
+            <h3 style="margin: 0; color: #fff; font-size: 1.05rem; display: flex; align-items: center; gap: 0.5rem;">🔑 Server SSH Kimliyi (Host-Key) Doğrulaması</h3>
+            <button type="button" class="btn btn-secondary" onclick="closeModal('server-host-key-modal')" style="padding: 4px 10px; font-size: 0.78rem;">✕</button>
+        </div>
+
+        <input type="hidden" id="hk-server-id">
+        <div style="margin-bottom: 0.9rem; display: flex; justify-content: space-between; align-items: center; background: rgba(0,0,0,0.28); border: 1px solid rgba(255,255,255,0.08); border-radius: 8px; padding: 0.75rem;">
+            <div>
+                <div id="hk-server-title" style="font-weight: 700; color: #fff; font-size: 0.92rem;">Server</div>
+                <div id="hk-server-ip" style="font-size: 0.78rem; color: var(--text-secondary); font-family: monospace;">--</div>
+            </div>
+            <span id="hk-status-pill" style="font-size: 0.74rem; padding: 4px 10px; border-radius: 12px; font-weight: 700; background: rgba(255,255,255,0.08); color: #cbd5e1;" data-i18n="core.20">Yoxlanılır...</span>
+        </div>
+
+        <div id="hk-mismatch-alert" style="display: none; margin-bottom: 0.9rem; padding: 0.85rem; border-radius: 8px; background: rgba(239, 68, 68, 0.14); border: 1px solid rgba(239, 68, 68, 0.45); color: #fecaca; font-size: 0.8rem; line-height: 1.5;">
+            <strong style="color: #f87171; display: block; margin-bottom: 4px;" data-i18n="core.21">⚠️ DİQQƏT: Serverin Host Açarı Dəyişib (Bağlantı Bloklandı)!</strong>
+            <span data-i18n="core.22">Bu hal MITM hücumu və ya serverin yenidən quraşdırılması nəticəsində yarana bilər. Yalnız yeni fingerprint-i server administratoru ilə rəsmi təsdiqlədikdən sonra yenidən etibar edin.</span>
+            <div id="hk-mismatch-details" style="margin-top: 6px; font-family: monospace; font-size: 0.75rem; color: #fca5a5; word-break: break-all;"></div>
+        </div>
+
+        <div id="hk-saved-box" style="display: none; margin-bottom: 0.9rem; padding: 0.75rem; border-radius: 8px; background: rgba(34, 197, 94, 0.08); border: 1px solid rgba(34, 197, 94, 0.25);">
+            <div style="font-size: 0.74rem; color: #86efac; font-weight: 600; margin-bottom: 4px;">Saxlanılmış Etibarlı Fingerprint</div>
+            <div id="hk-saved-fingerprint" style="font-family: monospace; font-size: 0.78rem; color: #fff; word-break: break-all;">--</div>
+            <div id="hk-saved-meta" style="font-size: 0.72rem; color: #94a3b8; margin-top: 4px;"></div>
+        </div>
+
+        <div id="hk-probe-box" style="display: none; margin-bottom: 0.9rem; padding: 0.8rem; border-radius: 8px; background: rgba(56, 189, 248, 0.08); border: 1px solid rgba(56, 189, 248, 0.28);">
+            <div style="font-size: 0.75rem; color: #7dd3fc; font-weight: 700; margin-bottom: 4px;">Serverdən Oxunan Fingerprint (İstifadəçi təsdiqi gözləyir)</div>
+            <div id="hk-probed-algo" style="font-size: 0.74rem; color: #cbd5e1; margin-bottom: 3px;">--</div>
+            <div id="hk-probed-fingerprint" style="font-family: monospace; font-size: 0.8rem; color: #00d2ff; font-weight: 700; word-break: break-all;">--</div>
+            <div style="font-size: 0.72rem; color: #94a3b8; margin-top: 6px;">Qeyd: ssh-keyscan çıxışı təkbaşına etibar sübutu deyil. Yuxarıdakı SHA256 fingerprint-i serverin rəsmi konsolu ilə tutuşdurun.</div>
+        </div>
+
+        <div id="hk-error-box" style="display: none; margin-bottom: 0.9rem; padding: 0.7rem; border-radius: 8px; background: rgba(245, 158, 11, 0.12); border: 1px solid rgba(245, 158, 11, 0.35); color: #fde68a; font-size: 0.78rem; word-break: break-word;"></div>
+
+        <div style="display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 0.6rem; border-top: 1px solid rgba(255,255,255,0.08); padding-top: 1rem;">
+            <button type="button" class="btn btn-secondary" onclick="closeModal('server-host-key-modal')">Bağla</button>
+            <button type="button" id="hk-probe-btn" class="btn btn-secondary" onclick="probeServerHostKey()" style="border-color: rgba(0,210,255,0.4); color: #00d2ff;"><span data-i18n="ui.53">🔍 Fingerprint Oxu (Probe)</span></button>
+            <button type="button" id="hk-trust-btn" class="btn btn-primary" onclick="confirmServerHostKey(false)" style="display: none; background: linear-gradient(135deg, #10b981, #059669); border: none;">✅ Fingerprint-ə Etibar Et</button>
+            <button type="button" id="hk-retrust-btn" class="btn btn-primary" onclick="confirmServerHostKey(true)" style="display: none; background: linear-gradient(135deg, #ef4444, #b91c1c); border: none;">⚠️ Yenidən Etibara Al (Re-Trust)</button>
+        </div>
+    </div>
+</div>

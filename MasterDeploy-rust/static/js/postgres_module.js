@@ -106,25 +106,30 @@ async function onPgServerSelectChange() {
 
 // Seçilmiş serverdə PostgreSQL statusunu yoxlayır (arxa planda çalışır)
 async function refreshPgStatus() {
-    if (!currentPgServerId) return;
+    const targetServerId = currentPgServerId;
+    if (!targetServerId) return;
 
     const installWrapper = document.getElementById('pg-install-action-wrapper');
     const createSection = document.getElementById('pg-create-section');
 
     try {
-        const resp = await fetch(`/api/plugins/postgres/status/${currentPgServerId}`);
+        const resp = await fetch(`/api/plugins/postgres/status/${targetServerId}`);
         if (!resp.ok) throw new Error(await resp.text());
         const data = await resp.json();
+        if (currentPgServerId !== targetServerId) return;
         currentPgStatus = data;
 
         updatePgEngineStatusUI(data);
         // Əgər running olarsa bazaları yenidən yüklə (artıq yükləniblər, bu sadəcə yeniləyir)
         if (data.running) {
-            loadPgDatabases(currentPgServerId);
+            loadPgDatabases(targetServerId);
         }
     } catch (err) {
+        if (currentPgServerId !== targetServerId) return;
         console.error('refreshPgStatus xətası:', err);
-        if (sub) sub.textContent = err.message || 'Serverə SSH ilə qoşulmaq mümkün olmadı';
+        if (typeof showToast === 'function') {
+            showToast('PostgreSQL statusu alınmadı', 'error');
+        }
     }
 }
 
@@ -231,14 +236,20 @@ async function loadPgPortStatus(serverId) {
             btn.style.borderColor = 'rgba(16, 185, 129, 0.35)';
             btn.style.color = '#34d399';
             if (dot) dot.style.background = '#10b981';
-            if (txt) txt.innerHTML = 'Port 5432: <b style="color:#10b981;">Açıq</b> <span style="font-size:0.65rem; color:#94a3b8; margin-left:2px;">(Bağla)</span>';
+            if (txt) {
+                txt.setAttribute('data-i18n', 'pg.portOpen');
+                txt.textContent = window.mdI18n?.t('pg.portOpen') ?? 'Port 5432: Açıq (Bağla)';
+            }
             btn.title = 'Port 5432 xaricə açıqdır. Bağlamaq üçün klikləyin.';
         } else {
             btn.style.background = 'rgba(239, 68, 68, 0.1)';
             btn.style.borderColor = 'rgba(239, 68, 68, 0.3)';
             btn.style.color = '#f87171';
             if (dot) dot.style.background = '#ef4444';
-            if (txt) txt.innerHTML = 'Port 5432: <b style="color:#ef4444;">Bağlı</b> <span style="font-size:0.65rem; color:#60a5fa; margin-left:2px;">(Xaricə Aç)</span>';
+            if (txt) {
+                txt.setAttribute('data-i18n', 'pg.portClosed');
+                txt.textContent = window.mdI18n?.t('pg.portClosed') ?? 'Port 5432: Bağlı (Xaricə Aç)';
+            }
             btn.title = 'Port 5432 xaricə bağlıdır (yalnız daxili əlaqə). Xaricə açmaq üçün klikləyin.';
         }
     } catch (e) {
@@ -709,6 +720,7 @@ function openPgDbDetails(itemJsonEncoded) {
                     </div>
                     <div style="margin-top: 4px; padding-top: 4px; border-top: 1px solid rgba(255,255,255,0.04);">
                         <span style="color: #64748b;">Password:</span> <b style="color: #34d399; font-family: monospace;">${escapeHtml(item.db_password)}</b>
+                        <span style="display: block; font-size: 0.68rem; color: #94a3b8; margin-top: 2px;">Təhlükəsizlik üçün şifrə yalnız baza yaradılarkən göstərilir; bu siyahıda maskalıdır.</span>
                     </div>
                 </div>
 

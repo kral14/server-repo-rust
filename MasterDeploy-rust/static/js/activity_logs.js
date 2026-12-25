@@ -26,23 +26,32 @@ function resolveLogLevel(log) {
 function resolveLogModule(log) {
     if (log.module) {
         const mod = log.module.toLowerCase();
-        if (mod.includes('tunnel') || mod.includes('tünel')) return 'tunnels';
         if (mod.includes('app') || mod.includes('layihə')) return 'apps';
         if (mod.includes('server')) return 'servers';
         if (mod.includes('deploy')) return 'deploy';
         if (mod.includes('system') || mod.includes('sistem')) return 'system';
     }
     const m = (log.message || '').toLowerCase();
-    if (m.includes('tünel') || m.includes('tunnel') || m.includes('trycloudflare') || m.includes('keçid')) return 'tunnels';
     if (m.includes('server') || m.includes('ssh') || m.includes('host')) return 'servers';
     if (m.includes('deploy') || m.includes('yayım') || m.includes('build') || m.includes('qurulum')) return 'deploy';
     if (m.includes('masterdeploy') || m.includes('sistem') || m.includes('update') || m.includes('token')) return 'system';
     return 'apps';
 }
 
+let activityGeneration=0;
+function pauseActivityPolling(){
+    activityGeneration++;
+    clearInterval(activityLogsState.pollInterval);
+    activityLogsState.pollInterval=null;
+
+}
 function startLiveActivityMonitor() {
     activityLogsState.isStreaming = true;
     updateStreamBadgeUI();
+    resumeActivityPolling();
+}
+function resumeActivityPolling(){
+    if(!activityLogsState.isStreaming || !mdViewVisible('activity-log-modal'))return;
     fetchAndRenderActivityLogs();
     if (activityLogsState.pollInterval) clearInterval(activityLogsState.pollInterval);
     activityLogsState.pollInterval = setInterval(() => {
@@ -53,6 +62,7 @@ function startLiveActivityMonitor() {
 }
 
 function stopLiveActivityMonitor() {
+    pauseActivityPolling();
     if (activityLogsState.pollInterval) {
         clearInterval(activityLogsState.pollInterval);
         activityLogsState.pollInterval = null;
@@ -62,9 +72,8 @@ function stopLiveActivityMonitor() {
 function toggleActivityStream() {
     activityLogsState.isStreaming = !activityLogsState.isStreaming;
     updateStreamBadgeUI();
-    if (activityLogsState.isStreaming) {
-        fetchAndRenderActivityLogs();
-    }
+    if (activityLogsState.isStreaming) resumeActivityPolling();
+    else pauseActivityPolling();
 }
 
 function updateStreamBadgeUI() {
@@ -169,7 +178,7 @@ function populateActivityProjectFilter(logs) {
     }
 
     // 3. DOM-da hazır olan layihə adlarını çıxar
-    document.querySelectorAll('.tunnel-app-row, [data-app-name], .app-card').forEach(el => {
+    document.querySelectorAll('[data-app-name], .app-card').forEach(el => {
         const name = el.querySelector('strong')?.textContent?.trim() || el.getAttribute('data-app-name');
         if (name && name.length < 35) projectNames.add(name);
     });
@@ -204,14 +213,19 @@ function toggleActivityAutoScroll() {
 }
 
 async function fetchAndRenderActivityLogs() {
+    if(!mdViewVisible('activity-log-modal'))return;
     if (activityLogsState.isFetching) return;
+    const generation=activityGeneration;
+    const requestedDate=activityLogsState.dateFilter;
     activityLogsState.isFetching = true;
     try {
         const dateParam = activityLogsState.dateFilter && activityLogsState.dateFilter !== 'all' ? `&date=${encodeURIComponent(activityLogsState.dateFilter)}` : '';
         const res = await fetch(`/api/activity-logs?limit=2000${dateParam}`);
         if (res.ok) {
             const logs = await res.json();
-            const hash = JSON.stringify(logs.slice(0, 5));
+            if(generation!==activityGeneration || !mdViewVisible('activity-log-modal') ||
+               requestedDate!==activityLogsState.dateFilter)return;
+            const hash = JSON.stringify(logs);
             activityLogsState.allLogs = logs;
 
             // Layihə seçim dropdown-unu doldur

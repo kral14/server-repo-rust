@@ -1,0 +1,145 @@
+use super::{db_error, require_enabled, Error};
+use crate::AppState;
+use axum::{
+    extract::{ConnectInfo, Path, State},
+    http::StatusCode,
+    Json,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::net::SocketAddr;
+
+#[derive(Deserialize, Serialize, sqlx::FromRow)]
+#[serde(deny_unknown_fields)]
+pub struct Publication {
+    pub slug: String,
+    pub primary_id: String,
+    pub backup_id: Option<String>,
+    pub health: String,
+}
+
+fn valid(p: &Publication) -> bool {
+    let slug = p.slug.as_bytes();
+    (3..=32).contains(&slug.len())
+        && !["demo", "admin", "www", "panel"].contains(&p.slug.as_str())
+        && slug[0].is_ascii_lowercase()
+        && !p.slug.ends_with('-')
+        && slug
+            .iter()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-')
+        && p.health.starts_with('/')
+        && p.health.len() <= 96
+        && !p.health.contains("..")
+        && !p.health.contains("//")
+        && p.health
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"/_-.".contains(&b))
+        && p.backup_id.as_ref() != Some(&p.primary_id)
+}
+pub async fn init(pool: &sqlx::SqlitePool) -> Result<(), Error> {
+    sqlx::query("CREATE TABLE IF NOT EXISTS gateway_public(slug TEXT PRIMARY KEY,primary_id TEXT NOT NULL,backup_id TEXT,health TEXT NOT NULL,revision TEXT NOT NULL)").execute(pool).await.map_err(db_error)?;
+    Ok(())
+}
+async fn projects(s: &AppState) -> Result<Vec<(String, String)>, Error> {
+    let mut apps = sqlx::query_as::<_, (String, String)>(
+        "SELECT a.id, CASE WHEN s.ip IN ('local','localhost','127.0.0.1') THEN a.name
+                ELSE a.name || ' · ' || s.name || ' (SSH)' END
+         FROM applications a JOIN servers s ON s.id=a.server_id
+         WHERE (s.ip IN ('local','localhost','127.0.0.1') OR
+                (s.host_key_status='trusted' AND length(s.host_key_public)>0))
+           AND a.port BETWEEN 1024 AND 65535 AND a.port NOT IN (2375,2376,51820)
+           AND a.name NOT IN ('masterdeploy','mdwg','mdhttps','portainer')
+           AND a.name NOT LIKE 'md-demo-%' ORDER BY a.name, s.name"
+    ).fetch_all(&s.db).await.map_err(db_error)?;
+    if std::env::var("MD_DEMO_HOST").is_ok() {
+        apps.push(("@sample1".into(), "Sınaq · Əsas".into()));
+        apps.push(("@sample2".into(), "Sınaq · Ehtiyat".into()));
+    }
+    Ok(apps)
+}
+pub async fn list(State(s): State<AppState>) -> Result<Json<Value>, Error> {
+    require_enabled(&s.db).await?;
+    let projects = projects(&s).await?;
+    let entries = sqlx::query_as::<_, Publication>(
+        "SELECT slug,primary_id,backup_id,health FROM gateway_public ORDER BY slug",
+    )
+    .fetch_all(&s.db)
+    .await
+    .map_err(db_error)?;
+    let report = tokio::fs::read("/run/mdpublic/status.json")
+        .await
+        .ok()
+        .and_then(|d| serde_json::from_slice::<Value>(&d).ok());
+    Ok(Json(
+        json!({"projects":projects,"routes":entries,"report":report}),
+    ))
+}
+pub async fn publish(
+    State(s): State<AppState>,
+    Json(p): Json<Publication>,
+) -> Result<StatusCode, Error> {
+    require_enabled(&s.db).await?;
+    let apps = projects(&s).await?;
+    if !valid(&p)
+        || !apps.iter().any(|a| a.0 == p.primary_id)
+        || p.backup_id
+            .as_ref()
+            .is_some_and(|id| !apps.iter().any(|a| &a.0 == id))
+    {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "Ünvanı, yoxlama yolunu və layihələri yoxlayın.",
+        ));
+    }
+    let result=sqlx::query("INSERT INTO gateway_public VALUES(?,?,?,?,?) ON CONFLICT(slug) DO UPDATE SET backup_id=excluded.backup_id, health=excluded.health, revision=excluded.revision WHERE gateway_public.primary_id=excluded.primary_id")
+ .bind(p.slug).bind(p.primary_id).bind(p.backup_id).bind(p.health).bind(uuid::Uuid::new_v4().to_string()).execute(&s.db).await.map_err(db_error)?;
+    if result.rows_affected() == 0 {
+        return Err((StatusCode::CONFLICT, "Ünvan başqa layihəyə aiddir."));
+    }
+    Ok(StatusCode::ACCEPTED)
+}
+pub async fn stop(
+    State(s): State<AppState>,
+    Path(slug): Path<String>,
+) -> Result<StatusCode, Error> {
+    require_enabled(&s.db).await?;
+    sqlx::query("DELETE FROM gateway_public WHERE slug=?")
+        .bind(slug)
+        .execute(&s.db)
+        .await
+        .map_err(db_error)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+pub async fn gate(
+    State(s): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Path(revision): Path<String>,
+) -> StatusCode {
+    if s.auth_config.trusted_proxies.contains(&peer.ip()) && super::enabled(&s.db).await.unwrap_or(false) &&
+ sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM gateway_public WHERE revision=? AND (primary_id IN ('@sample1','@sample2') OR primary_id IN (SELECT id FROM applications)))")
+ .bind(revision).fetch_one(&s.db).await.unwrap_or(false){StatusCode::NO_CONTENT}else{StatusCode::FORBIDDEN}
+}
+#[test]
+fn public_validation() {
+    let mut p = Publication {
+        slug: "my-app".into(),
+        primary_id: "1".into(),
+        backup_id: None,
+        health: "/health".into(),
+    };
+    assert!(valid(&p));
+    for bad in [
+        "demo", "_bad", "../a", "a;return", "bad.", "-ok", "ok-", "a\nb", "",
+    ] {
+        p.slug = bad.into();
+        assert!(!valid(&p));
+    }
+    p.slug = "good".into();
+    for bad in ["//host", "/../", "/;", "/\n", "http://host"] {
+        p.health = bad.into();
+        assert!(!valid(&p));
+    }
+    p.health = "/".into();
+    p.backup_id = Some("1".into());
+    assert!(!valid(&p));
+}

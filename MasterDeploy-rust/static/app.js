@@ -22,16 +22,250 @@ function toggleDeployTypeFields(prefix) {
     }
 }
 
+// Keep browser entries small: only identifiers, never field values or credentials.
+let mdHistoryReady=false;
+let mdPopSequence=0;
+let mdRestoringRoute=false;
+function recordView(tab, sub=null, replace=false) {
+    if (!mdHistoryReady || mdRestoringRoute || !Object.hasOwn(tabFilesMap,tab)) return;
+    const id=tab==='app-details' ? sessionStorage.getItem('active_app_id') : null;
+    if(tab==='app-details' && !id) return;
+    const view={tab,id,sub};
+    const prev=history.state?.mdView;
+    if(prev && prev.tab===tab && prev.id===id && prev.sub===sub) return;
+    history[replace?'replaceState':'pushState']({...history.state,mdView:view},'');
+}
+window.addEventListener('md:session-end',()=>{mdHistoryReady=false;mdPopSequence++;});
+function recordActiveView(replace=false){
+    const tab=sessionStorage.getItem('active_tab')||'dashboard';
+    recordView(tab,tab==='app-details'?sessionStorage.getItem('active_app_subtab')||'overview':null,replace);
+}
+window.addEventListener('popstate', async event=>{
+    const view=event.state?.mdView;
+    if(!mdHistoryReady || !view || !Object.hasOwn(tabFilesMap,view.tab)) return;
+    const seq=++mdPopSequence;
+    mdRestoringRoute=true;
+    try {
+        if(view.tab==='app-details' && view.id){
+            const panel=document.getElementById('tab-app-details');
+            if(panel?.dataset.renderedProject===view.id && !panel.inert){
+                await switchTab(view.tab);
+            } else {
+                await openAppDetails(view.id,false);
+            }
+            if(seq===mdPopSequence && sessionStorage.getItem('active_tab')===view.tab &&
+                document.getElementById('tab-app-details')?.dataset.renderedProject===view.id)
+                switchAppTab(view.sub);
+        } else await switchTab(view.tab);
+    } finally {
+        if(seq===mdPopSequence){
+            mdRestoringRoute=false;
+            recordActiveView(true);
+        }
+    }
+});
+
+if (sessionStorage.getItem('active_tab') === 'app-details') {
+    const dashboard = document.getElementById('tab-dashboard');
+    if (dashboard) dashboard.style.display = 'none';
+}
+
+// Store only UI positions, never form values, log text or credentials.
+window.addEventListener('pagehide', () => {
+    if(!mdHistoryReady)return;
+    const panel = document.querySelector('#tab-app-details.active');
+    const id = panel?.dataset.renderedProject;
+    if (!id || panel.inert || id !== sessionStorage.getItem('active_app_id')) return;
+    const tab = panel.querySelector('.subtab-btn.active')?.dataset.subtab;
+    const section = [...panel.querySelectorAll('#subtab-settings .accordion-content')]
+        .find(el => el.style.display && el.style.display !== 'none');
+    sessionStorage.setItem('md.project.view', JSON.stringify({
+        id, tab, section:section?.id, gateway:!!panel.querySelector('#gateway-panel[open]'),
+        live:!!panel.querySelector('#btn-show-live.active'),
+        top:panel.querySelector('.subtab-content.active')?.scrollTop || 0,
+        panelTop:panel.scrollTop
+    }));
+});
+
+// One foreground lifecycle per browser tab. Never replay mutations on reconnect.
+function mdCanPoll() {
+    return window._mdAuthenticated === true && !document.hidden && navigator.onLine !== false;
+}
+function mdViewVisible(id) {
+    const el=document.getElementById(id);
+    return mdCanPoll() && !!el?.getClientRects().length && !el.closest('.minimized');
+}
+let resumeTimer;
+function syncForeground(event) {
+    clearTimeout(resumeTimer);
+    if (!mdCanPoll() || event.type==='pagehide' || event.type==='md:session-end') {
+        stopStatsCycle();
+        stopRuntimeLogPolling();
+        stopRuntimeStatusPolling();
+        stopOverviewDeploymentsPolling();
+        pauseActivityPolling();
+        return;
+    }
+    resumeTimer=setTimeout(async()=>{
+        if (!mdCanPoll()) return;
+        if (activityLogsState.isStreaming && mdViewVisible('activity-log-modal')) {
+            window.mdApiCache?.invalidate(['/api/activity-logs']);
+            resumeActivityPolling();
+        }
+        if (mdViewVisible('tab-applications')) scheduleStatsCycle(0);
+        if (!mdHistoryReady) return;
+        // A watchdog form contains editable values. Its own save/refresh controls own them.
+        const editingWatchdog=mdViewVisible('tab-background-services') && currentBgSubTab==='watchdog';
+        if (!editingWatchdog) await refreshCurrentView();
+    },120);
+}
+document.addEventListener('visibilitychange',syncForeground);
+for (const event of ['offline','online','pagehide','md:session-end']) window.addEventListener(event,syncForeground);
+window.addEventListener('pageshow',e=>{if(e.persisted)syncForeground(e)});
+
+// Refresh data in place. Never re-enter navigation or form initialization.
+const pendingViewRefreshes = new Map();
+async function refreshVisibleData(tab, project, sequence) {
+    const cache = window.mdApiCache;
+    if (['dashboard','applications','servers'].includes(tab)) {
+        cache?.invalidate(['/api/servers']);
+        if (tab === 'servers') return loadServers({manual:true});
+        cache?.invalidate(['/api/applications']);
+        return loadApplications({manual:true});
+    }
+    if (tab === 'app-details' && project) {
+        const response = await fetch('/api/applications/'+encodeURIComponent(project), {cache:'no-store'});
+        if (!response.ok) throw Error('HTTP '+response.status);
+        const latest = await response.json();
+        if (sequence !== currentAppDetailsRequestSeq || project !== currentAppDetailsId ||
+            !document.querySelector('#tab-app-details.active') || latest.id !== project) return;
+        renderRuntimeStatusState(latest);
+        if (latest.status_checking) scheduleRuntimeStatusPoll(project,sequence);
+        if (document.querySelector('#subtab-overview.active')) return loadAppDeployments(project);
+        if (document.querySelector('#subtab-logs.active #btn-show-live.active')) return fetchRuntimeLogs(project);
+        return;
+    }
+    if (tab === 'keys-tokens') {
+        await Promise.all([loadSshKeys(),loadLocalSshKey(),loadGithubTokenStatus()]);
+        filterCoolifyKeys();
+    } else if (tab === 'background-services') {
+        if (currentBgSubTab === 'autodeploy') return loadAutoDeployCenter(true);
+        if (currentBgSubTab === 'watchdog') return loadBackgroundServicesSettings();
+        if (currentBgSubTab === 'logs') return loadBackgroundActivityLogs();
+    }
+}
+
+function refreshCurrentView() {
+    const active = document.querySelector('.main-content > .tab-section.active, .main-content > [id^="tab-"].active');
+    if (!active) return;
+    const tab = active.id.slice(4);
+    const project = active.dataset.renderedProject;
+    const seq = tab === 'app-details' ? currentAppDetailsRequestSeq : 0;
+    const key = [tab,project,seq].join(':');
+    if (pendingViewRefreshes.has(key)) return pendingViewRefreshes.get(key);
+    const btn = document.getElementById('md-refresh-data');
+    btn?.setAttribute('aria-busy','true');
+    const plugins = document.getElementById('plugins-modal');
+    const work = (plugins?.getClientRects().length && typeof loadPlugins === 'function'
+        ? loadPlugins() : refreshVisibleData(tab,project,seq)).catch(() => {
+        if (active.classList.contains('active') && active.dataset.renderedProject === project)
+            showToast('Yeniləmə alınmadı. Yenidən yoxlayın.', 'error');
+    }).finally(() => {
+        pendingViewRefreshes.delete(key);
+        if (!pendingViewRefreshes.size) btn?.removeAttribute('aria-busy');
+    });
+    pendingViewRefreshes.set(key,work);
+    return work;
+}
+
+// Keep native hard reload shortcuts available.
+document.addEventListener('keydown', event => {
+    if (!mdHistoryReady || event.defaultPrevented || event.altKey || event.shiftKey || event.isComposing) return;
+    if ((event.key === 'F5' && !event.ctrlKey && !event.metaKey) ||
+        ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'r')) {
+        event.preventDefault();
+        if (!event.repeat) refreshCurrentView();
+    }
+});
+
+// Support previously compiled dashboard templates during the rollout.
 document.addEventListener('DOMContentLoaded', () => {
+    const btn = document.querySelector('#md-refresh-data, .topbar-action-btn[onclick*="location.reload"]');
+    if (!btn) return;
+    btn.id='md-refresh-data';
+    btn.removeAttribute('onclick');
+    btn.onclick=refreshCurrentView;
+    btn.addEventListener('mousedown', e=>e.preventDefault());
+});
+
+function navigationRetry(text, retry) {
+    const container = document.querySelector('.main-content');
+    if (!container) return;
+    document.getElementById('md-navigation-retry')?.remove();
+    const notice = document.createElement('div');
+    notice.id = 'md-navigation-retry';
+    notice.setAttribute('role','status');
+    notice.textContent = text + ' ';
+    const button = document.createElement('button');
+    button.className = 'btn btn-secondary';
+    button.textContent = 'Yenidən yoxla';
+    button.onclick = retry;
+    notice.append(button);
+    container.prepend(notice);
+}
+
+async function resumeProject(appId) {
+    const sub = sessionStorage.getItem('active_app_subtab') || 'overview';
+    let view;
+    try { view = JSON.parse(sessionStorage.getItem('md.project.view')); } catch {}
+    await openAppDetails(appId, false);
+    const panel = document.getElementById('tab-app-details');
+    if (currentAppDetailsId !== appId || sessionStorage.getItem('active_tab') !== 'app-details' ||
+        panel?.dataset.renderedProject !== appId || panel.inert) return;
+    switchAppTab(sub);
+    if (view?.id !== appId || view.tab !== sub) return;
+    const gateway = document.getElementById('gateway-panel');
+    if (gateway && view.gateway) gateway.open = true;
+    if (sub === 'settings' && view.section) {
+        const section = document.getElementById(view.section);
+        if (section?.matches('#subtab-settings .accordion-content') && section.style.display === 'none')
+            section.previousElementSibling?.click();
+    }
+    if (sub === 'logs' && view.live) switchLogPanel('live');
+    const content = panel.querySelector('.subtab-content.active');
+    if (content) content.scrollTop = view.top || 0;
+    panel.scrollTop = view.panelTop || 0;
+}
+
+document.addEventListener('DOMContentLoaded', async () => {
+    try {
     if (typeof ensureModalsLoaded === 'function') ensureModalsLoaded();
     initTabs();
-    loadServers();
-    if (typeof initKeysTokens === 'function') initKeysTokens();
-    loadApplications();
-    loadGithubToken();
+    const isAuthenticated = typeof window.checkSystemAuthStatus === 'function'
+        ? await window.checkSystemAuthStatus()
+        : true;
+
+    if (isAuthenticated) {
+        const initialTab = sessionStorage.getItem('active_tab');
+        const initialLoads = [];
+        if (initialTab !== 'servers') initialLoads.push(loadServers());
+        if (initialTab !== 'applications') initialLoads.push(loadApplications());
+        window.mdDashboardReady = Promise.allSettled(initialLoads);
+        loadGithubToken();
+        fetchAppVersion();
+        if (typeof initSystemUpdates === 'function') initSystemUpdates();
+
+    } else if (document.getElementById('md-dashboard-page')) {
+        navigationRetry('Sessiyanı yoxlamaq mümkün olmadı.', async () => {
+            if (!await window.checkSystemAuthStatus()) return;
+            const tab=sessionStorage.getItem('active_tab');
+            const id=sessionStorage.getItem('active_app_id');
+            if (tab==='app-details' && id) return resumeProject(id);
+            await switchTab(Object.hasOwn(tabFilesMap,tab) ? tab : 'dashboard');
+            await refreshCurrentView();
+        });
+    }
     resetEnvVarsContainer();
-    fetchAppVersion();
-    renderActivityLogs();
 
     // Topbar Kontekstual Axtarış Qutusunun Tənzimlənməsi (Brauzer şifrə/login avtodoldurmasından 100% azad)
     const searchInp = document.getElementById('topbar-context-search');
@@ -127,41 +361,28 @@ document.addEventListener('DOMContentLoaded', () => {
     }, 1000);
 
     // Restore active tab immediately
-    const activeTab = localStorage.getItem('active_tab') || 'dashboard';
-    if (activeTab === 'app-details') {
-        const appId = localStorage.getItem('active_app_id');
-        if (appId) {
-            currentAppDetailsId = appId;
-            const subTab = localStorage.getItem('active_app_subtab') || 'overview';
-            fetch(`/api/applications/${appId}`).then(res => {
-                if (res.ok) {
-                    switchTab('app-details').then(() => {
-                        if (typeof openAppDetails === 'function') {
-                            openAppDetails(appId, false);
-                        }
-                        if (typeof switchAppTab === 'function') {
-                            switchAppTab(subTab);
-                        }
-                    });
-                } else {
-                    // Əgər layihə silinibdirsə, təmizlə və layihələr tabına yönləndir
-                    localStorage.removeItem('active_app_id');
-                    localStorage.setItem('active_tab', 'applications');
-                    switchTab('applications');
-                }
-            }).catch(() => {
-                switchTab('applications');
-            });
+    if (isAuthenticated) {
+        const tab = sessionStorage.getItem('active_tab');
+        const activeTab = Object.hasOwn(tabFilesMap, tab) ? tab : 'dashboard';
+        const appId = sessionStorage.getItem('active_app_id');
+        if (activeTab === 'app-details' && appId) {
+            await resumeProject(appId);
         } else {
-            localStorage.setItem('active_tab', 'applications');
-            switchTab('applications');
+            await switchTab(activeTab === 'app-details' ? 'applications' : activeTab);
         }
-    } else {
-        switchTab(activeTab);
+        // A saved desktop window must not cover the project on reload.
+        mdHistoryReady=true;
+        recordActiveView(true);
+        await restoreDesktopWindowsState();
     }
 
-    // Səhifə yenilənəndə əvvəl açıq olan bütün pəncərələri avtomatik bərpa edirik
-    setTimeout(restoreDesktopWindowsState, 150);
+    } finally {
+        clearTimeout(window.mdRestoreTimeout);
+        if (document.documentElement.classList.contains('md-restoring')) {
+            void document.body.offsetHeight;
+            document.documentElement.classList.remove('md-restoring');
+        }
+    }
 
     // Sidebar Collapse / Expand Toggle Logic (İki dəfə kliklədikdə açılır / yığılır)
     const sidebar = document.getElementById('app-sidebar');
@@ -183,8 +404,7 @@ document.addEventListener('DOMContentLoaded', () => {
         });
     }
 
-    // Fetch server stats periodically
-    fetchServerStats();
+
 
     // Theme Toggle Logic
     const themeBtn = document.getElementById('theme-toggle-btn');
@@ -218,6 +438,21 @@ function updateThemeUI() {
         lucide.createIcons();
     }
 }
+
+window.addEventListener('md:language-changed', () => {
+    const activeTab = sessionStorage.getItem('active_tab') || 'dashboard';
+    const tr = (k, fb) => (window.mdI18n ? window.mdI18n.t(k) : fb);
+    const tabNamesMap = {
+        'dashboard': tr('nav.dashboard', 'Dashboard'),
+        'servers': tr('nav.servers', 'Serverlər'),
+        'applications': tr('nav.apps', 'Layihələr'),
+        'background-services': tr('nav.autodeployShort', 'Auto-Deploy'),
+        'keys-tokens': tr('nav.keysShort', 'Açarlar'),
+        'app-details': 'Layihə Detalları'
+    };
+    const topbarBadge = document.getElementById('topbar-active-title');
+    if (topbarBadge) topbarBadge.innerText = tabNamesMap[activeTab] || activeTab;
+});
 
 async function fetchAppVersion() {
     try {
@@ -313,8 +548,12 @@ async function ensureTabLoaded(tabId) {
         const html = await resp.text();
         const main = document.querySelector('.main-content');
         if (main) {
+            if (document.getElementById('tab-' + tabId)) return true;
             main.insertAdjacentHTML('beforeend', html);
             loadedTabs.add(tabId);
+            if (window.mdI18n) {
+                window.mdI18n.apply(main);
+            }
             if (window.lucide && typeof lucide.createIcons === 'function') {
                 lucide.createIcons();
             }
@@ -326,11 +565,13 @@ async function ensureTabLoaded(tabId) {
     return false;
 }
 
+let navigationSequence = 0;
 async function switchTab(tabId) {
+    const sequence = ++navigationSequence;
     if (tabId === 'autodeploy') {
         tabId = 'background-services';
     }
-    localStorage.setItem('active_tab', tabId);
+    sessionStorage.setItem('active_tab', tabId);
 
     // Əgər həmin tab hazırda pəncərə daxilindədirsə, pəncərəni bağlayıb əsas səhifəyə qaytarırıq
     const winId = 'win-' + tabId;
@@ -353,12 +594,13 @@ async function switchTab(tabId) {
     });
 
     // Update topbar quick-nav chips active state
+    const tr = (k, fb) => (window.mdI18n ? window.mdI18n.t(k) : fb);
     const tabNamesMap = {
-        'dashboard': 'Dashboard',
-        'servers': 'Serverlər',
-        'applications': 'Layihələr',
-        'background-services': 'Auto-Deploy',
-        'keys-tokens': 'Açarlar',
+        'dashboard': tr('nav.dashboard', 'Dashboard'),
+        'servers': tr('nav.servers', 'Serverlər'),
+        'applications': tr('nav.apps', 'Layihələr'),
+        'background-services': tr('nav.autodeployShort', 'Auto-Deploy'),
+        'keys-tokens': tr('nav.keysShort', 'Açarlar'),
         'app-details': 'Layihə Detalları'
     };
     const activeTitle = tabNamesMap[tabId] || tabId;
@@ -378,8 +620,14 @@ async function switchTab(tabId) {
     if (initLock) initLock.remove();
 
     // Ensure tab content is loaded
-    await ensureTabLoaded(tabId);
+    const loaded = await ensureTabLoaded(tabId);
+    if (sequence !== navigationSequence) return;
+    if (!loaded) {
+        navigationRetry('Bölmə yüklənmədi. Bağlantını yoxlayın.', () => switchTab(tabId));
+        return;
+    }
 
+    document.getElementById('md-navigation-retry')?.remove();
     // Update tab sections visibility
     document.querySelectorAll('.main-content > .tab-section').forEach(section => {
         section.classList.remove('active');
@@ -395,20 +643,28 @@ async function switchTab(tabId) {
         activeSec.style.setProperty('min-height', '0', 'important');
     }
 
+    if(tabId!=='app-details') recordView(tabId);
+    if (mdViewVisible('tab-applications')) scheduleStatsCycle(250);
+    else stopStatsCycle();
+    if (!mdViewVisible('tab-app-details')){
+        stopOverviewDeploymentsPolling();
+        stopRuntimeStatusPolling();
+        stopRuntimeLogPolling();
+    }
+    let tabLoading;
     // Trigger tab-specific loaders
     if (tabId === 'background-services') {
         if (typeof switchBgSubTab === 'function') {
-            const savedBgSub = localStorage.getItem('active_bg_subtab') || (typeof currentBgSubTab !== 'undefined' ? currentBgSubTab : 'autodeploy');
-            switchBgSubTab(savedBgSub);
+            const savedBgSub = sessionStorage.getItem('active_bg_subtab') || (typeof currentBgSubTab !== 'undefined' ? currentBgSubTab : 'autodeploy');
+            tabLoading = switchBgSubTab(savedBgSub);
         }
     } else {
-        if (typeof stopTunnelAutoSync === 'function') stopTunnelAutoSync();
         if (tabId === 'applications') {
-            if (typeof loadApplications === 'function') loadApplications();
+            if (typeof loadApplications === 'function') tabLoading = loadApplications();
         } else if (tabId === 'servers') {
-            if (typeof loadServers === 'function') loadServers();
+            if (typeof loadServers === 'function') tabLoading = loadServers();
         } else if (tabId === 'keys-tokens') {
-            if (typeof initKeysTokens === 'function') initKeysTokens();
+            if (typeof initKeysTokens === 'function') tabLoading = initKeysTokens();
         }
     }
 
@@ -424,7 +680,25 @@ async function switchTab(tabId) {
     if (window.lucide && typeof lucide.createIcons === 'function') {
         lucide.createIcons();
     }
+    if (document.documentElement.classList.contains('md-restoring')) {
+        await (tabId === 'dashboard' ? window.mdDashboardReady : tabLoading);
+    }
 }
+
+window.addEventListener('md:language-changed', () => {
+    const activeTab = sessionStorage.getItem('active_tab') || 'dashboard';
+    const tr = (k, fb) => (window.mdI18n ? window.mdI18n.t(k) : fb);
+    const tabNamesMap = {
+        'dashboard': tr('nav.dashboard', 'Dashboard'),
+        'servers': tr('nav.servers', 'Serverlər'),
+        'applications': tr('nav.apps', 'Layihələr'),
+        'background-services': tr('nav.autodeployShort', 'Auto-Deploy'),
+        'keys-tokens': tr('nav.keysShort', 'Açarlar'),
+        'app-details': 'Layihə Detalları'
+    };
+    const topbarBadge = document.getElementById('topbar-active-title');
+    if (topbarBadge) topbarBadge.innerText = tabNamesMap[activeTab] || activeTab;
+});
 
 // ==========================================================================
 // Qlobal Kontekstual Axtarış Sistemi (Header Search Bar)
@@ -436,63 +710,12 @@ function onHeaderContextSearch(query) {
         clearBtn.style.display = q ? 'block' : 'none';
     }
 
-    const activeTab = localStorage.getItem('active_tab') || 'dashboard';
+    const activeTab = sessionStorage.getItem('active_tab') || 'dashboard';
 
     // 1. Arxa Plan və Auto-Deploy (background-services)
     if (activeTab === 'background-services') {
-        const bgSub = localStorage.getItem('active_bg_subtab') || 'autodeploy';
-        if (bgSub === 'tunnels') {
-            const appRows = document.querySelectorAll('.tunnel-app-row');
-            const tunnelCards = document.querySelectorAll('.tunnel-card-item');
-            const vmCards = document.querySelectorAll('.tunnel-vm-card');
-
-            if (!q) {
-                appRows.forEach(r => r.style.display = 'flex');
-                tunnelCards.forEach(t => t.style.display = 'flex');
-                vmCards.forEach(v => v.style.display = 'block');
-                return;
-            }
-
-            vmCards.forEach(vm => {
-                let vmHasMatch = false;
-                const vmName = vm.getAttribute('data-vm-name') || '';
-                const vmIp = vm.getAttribute('data-vm-ip') || '';
-                if (vmName.includes(q) || vmIp.includes(q)) {
-                    vmHasMatch = true;
-                }
-
-                const tCards = vm.querySelectorAll('.tunnel-card-item');
-                tCards.forEach(tc => {
-                    let tcHasMatch = false;
-                    const tcName = tc.getAttribute('data-tunnel-name') || '';
-                    if (tcName.includes(q)) {
-                        tcHasMatch = true;
-                    }
-
-                    const rows = tc.querySelectorAll('.tunnel-app-row');
-                    let anyRowMatch = false;
-                    rows.forEach(row => {
-                        const key = (row.getAttribute('data-search-key') || '').toLowerCase();
-                        if (key.includes(q) || vmHasMatch || tcHasMatch) {
-                            row.style.display = 'flex';
-                            anyRowMatch = true;
-                        } else {
-                            row.style.display = 'none';
-                        }
-                    });
-
-                    if (tcHasMatch || anyRowMatch || vmHasMatch) {
-                        tc.style.display = 'flex';
-                        vmHasMatch = true;
-                    } else {
-                        tc.style.display = 'none';
-                    }
-                });
-
-                vm.style.display = vmHasMatch ? 'block' : 'none';
-            });
-            return;
-        } else if (bgSub === 'autodeploy') {
+        const bgSub = sessionStorage.getItem('active_bg_subtab') || 'autodeploy';
+        if (bgSub === 'autodeploy') {
             const input = document.getElementById('autodeploy-search-input');
             if (input) {
                 input.value = query;
@@ -555,13 +778,11 @@ function clearHeaderContextSearch() {
 function updateHeaderSearchPlaceholder(tabId) {
     const input = document.getElementById('topbar-context-search');
     if (!input) return;
-    const currentTab = tabId || localStorage.getItem('active_tab') || 'dashboard';
+    const currentTab = tabId || sessionStorage.getItem('active_tab') || 'dashboard';
 
     if (currentTab === 'background-services') {
-        const bgSub = localStorage.getItem('active_bg_subtab') || 'autodeploy';
-        if (bgSub === 'tunnels') {
-            input.placeholder = 'Tünel və ya layihə axtar...';
-        } else if (bgSub === 'autodeploy') {
+        const bgSub = sessionStorage.getItem('active_bg_subtab') || 'autodeploy';
+        if (bgSub === 'autodeploy') {
             input.placeholder = 'Auto-Deploy tətbiqi axtar...';
         } else if (bgSub === 'logs') {
             input.placeholder = 'Loqlarda axtar...';

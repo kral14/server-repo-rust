@@ -26,19 +26,22 @@ pub fn postgres_router() -> Router<AppState> {
 }
 
 fn generate_random_password(len: usize) -> String {
-    use std::time::{SystemTime, UNIX_EPOCH};
-    let chars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_";
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    
-    let mut rng_seed = nanos;
+    const CHARSET: &[u8] = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_";
+    const MAX_VALID: u8 = 252; // 63 * 4 == 252 (modulo bias olmadan bərabər paylanma)
+
     let mut pass = String::with_capacity(len);
-    for _ in 0..len {
-        rng_seed = rng_seed.wrapping_mul(6364136223846793005).wrapping_add(1);
-        let idx = (rng_seed >> 32) as usize % chars.len();
-        pass.push(chars.chars().nth(idx).unwrap_or('x'));
+    let mut buf = [0u8; 64];
+    while pass.len() < len {
+        getrandom::fill(&mut buf).expect("OS CSPRNG getrandom uğursuz oldu");
+        for &b in &buf {
+            if b < MAX_VALID {
+                let idx = (b as usize) % CHARSET.len();
+                pass.push(CHARSET[idx] as char);
+                if pass.len() == len {
+                    break;
+                }
+            }
+        }
     }
     pass
 }
@@ -52,75 +55,57 @@ async fn get_server_by_id(db: &SqlitePool, server_id: &str) -> Result<Server, (S
         .ok_or_else(|| (StatusCode::NOT_FOUND, "Server tapılmadı".to_string()))
 }
 
-async fn run_ssh_quick(server: &Server, db: &SqlitePool, cmd: &str) -> Result<String, String> {
-    if server.ip == "local" || server.ip == "127.0.0.1" {
-        let output = if cfg!(target_os = "windows") {
-            tokio::process::Command::new("cmd")
-                .args(["/C", cmd])
-                .output()
-                .await
-        } else {
-            tokio::process::Command::new("sh")
-                .args(["-c", cmd])
-                .output()
-                .await
-        };
+async fn run_ssh_quick(
+    executor: &std::sync::Arc<dyn crate::executor::CommandExecutor>,
+    server: &Server,
+    db: &SqlitePool,
+    cmd: &str,
+) -> Result<String, String> {
+    run_ssh_quick_with_stdin(executor, server, db, cmd, None, &[]).await
+}
 
-        return match output {
-            Ok(out) => {
-                let stdout = String::from_utf8_lossy(&out.stdout).to_string();
-                let stderr = String::from_utf8_lossy(&out.stderr).to_string();
-                if out.status.success() {
-                    Ok(stdout)
-                } else {
-                    Err(format!("Lokal əmr xətası: {}\n{}", stdout, stderr))
-                }
-            }
-            Err(e) => Err(format!("Lokal icra xətası: {}", e)),
-        };
+async fn run_ssh_quick_with_stdin(
+    executor: &std::sync::Arc<dyn crate::executor::CommandExecutor>,
+    server: &Server,
+    db: &SqlitePool,
+    cmd: &str,
+    stdin_payload: Option<&str>,
+    extra_secrets: &[&str],
+) -> Result<String, String> {
+    match crate::ssh::execute_server_command_with_stdin(
+        db,
+        executor,
+        server,
+        cmd,
+        stdin_payload,
+        std::time::Duration::from_secs(30),
+    )
+    .await
+    {
+        Ok((0, stdout, _stderr)) => Ok(crate::utils::mask_secrets(&stdout, extra_secrets)),
+        Ok((code, stdout, stderr)) => Err(crate::utils::mask_secrets(
+            &format!("Əmr xətası (status {}): {}\n{}", code, stdout, stderr),
+            extra_secrets,
+        )),
+        Err(e) => Err(crate::utils::mask_secrets(&e, extra_secrets)),
     }
+}
 
-    let key_content = if let Some(ref kid) = server.ssh_key_id {
-        let db_key: Option<(String,)> = sqlx::query_as("SELECT private_key FROM ssh_keys WHERE id = ?")
-            .bind(kid)
-            .fetch_optional(db)
-            .await
-            .unwrap_or_default();
-        db_key.map(|r| r.0).unwrap_or_else(|| server.ssh_key.clone())
-    } else {
-        server.ssh_key.clone()
-    };
-
-    let temp_key_path = match crate::ssh::write_temp_ssh_key("temp_pg_key", &key_content) {
-        Ok(p) => p,
-        Err(e) => return Err(format!("SSH açar faylı hazırlana bilmədi: {}", e)),
-    };
-
-    let output = tokio::process::Command::new("ssh")
-        .args([
-            "-i", &temp_key_path,
-            "-o", "StrictHostKeyChecking=no",
-            "-o", "UserKnownHostsFile=/dev/null",
-            "-o", "ConnectTimeout=10",
-            &format!("{}@{}", server.ssh_user, server.ip),
-            cmd,
-        ])
-        .output()
-        .await;
-
-    let _ = std::fs::remove_file(&temp_key_path);
-
-    match output {
-        Ok(out) => {
-            let stdout = String::from_utf8_lossy(&out.stdout).to_string();
-            let stderr = String::from_utf8_lossy(&out.stderr).to_string();
-            if out.status.success() {
-                Ok(stdout)
-            } else {
-                Err(format!("Əmr xətası (status {}): {}\n{}", out.status, stdout, stderr))
-            }
+fn validate_ip_or_cidr(raw: &str) -> Result<String, &'static str> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("IP ünvanı boş ola bilməz");
+    }
+    if let Some((ip_part, prefix_part)) = trimmed.split_once('/') {
+        let _ip: std::net::IpAddr = ip_part.parse().map_err(|_| "Etibarsız IP ünvanı")?;
+        let prefix: u8 = prefix_part.parse().map_err(|_| "Etibarsız CIDR şəbəkə maskası")?;
+        if prefix > 128 {
+            return Err("Etibarsız CIDR şəbəkə maskası");
         }
-        Err(e) => Err(format!("SSH bağlantı xətası: {}", e)),
+        Ok(format!("{}/{}", ip_part, prefix))
+    } else {
+        let ip: std::net::IpAddr = trimmed.parse().map_err(|_| "Etibarsız IP ünvanı")?;
+        Ok(ip.to_string())
     }
 }
 
@@ -131,7 +116,7 @@ pub async fn get_status(
     let server = get_server_by_id(&state.db, &server_id).await?;
 
     let check_cmd = "if sudo docker ps --format '{{.Names}}' 2>/dev/null | grep -q '^masterdeploy-postgres$'; then echo 'running'; elif sudo docker ps -a --format '{{.Names}}' 2>/dev/null | grep -q '^masterdeploy-postgres$'; then echo 'stopped'; else echo 'not_found'; fi";
-    let res = run_ssh_quick(&server, &state.db, check_cmd).await;
+    let res = run_ssh_quick(&state.executor, &server, &state.db, check_cmd).await;
 
     let (installed, running) = match res {
         Ok(output) => {
@@ -160,6 +145,36 @@ pub async fn get_status(
     }))
 }
 
+pub fn build_postgres_install_cmd(port: u16) -> String {
+    format!(
+        "umask 077 && \
+         ENV_FILE=$(mktemp /tmp/md_pg_env.XXXXXX) && \
+         trap 'rc=$?; rm -f \"$ENV_FILE\"; exit $rc' EXIT INT TERM && \
+         chmod 600 \"$ENV_FILE\" && \
+         IFS= read -r PG_PASS && \
+         printf 'POSTGRES_PASSWORD=%s\\n' \"$PG_PASS\" > \"$ENV_FILE\" && \
+         sudo mkdir -p /data/postgres-data && \
+         sudo chmod 700 /data/postgres-data && \
+         (sudo docker rm -f masterdeploy-postgres 2>/dev/null || true) && \
+         sudo docker run -d \
+           --name masterdeploy-postgres \
+           --restart always \
+           -p {port}:5432 \
+           -v /data/postgres-data:/var/lib/postgresql/data \
+           --env-file \"$ENV_FILE\" \
+           postgres:16-alpine && \
+         rm -f \"$ENV_FILE\" && \
+         trap - EXIT INT TERM && \
+         {{ \
+           while sudo iptables -D DOCKER-USER -p tcp --dport {port} -j DROP 2>/dev/null; do :; done; \
+           sudo iptables -I DOCKER-USER 1 -p tcp --dport {port} -j ACCEPT 2>/dev/null || true; \
+           sudo ufw allow {port}/tcp 2>/dev/null || true; \
+           sudo ufw reload 2>/dev/null || true; \
+         }}",
+        port = port
+    )
+}
+
 pub async fn install_postgres(
     State(state): State<AppState>,
     AxumPath(server_id): AxumPath<String>,
@@ -169,28 +184,19 @@ pub async fn install_postgres(
     let input = payload.map(|p| p.0).unwrap_or(InstallPostgresInput { port: None, root_password: None });
 
     let port = input.port.unwrap_or(5432);
-    let root_pass = input.root_password.unwrap_or_else(|| generate_random_password(32));
+    let root_pass = input
+        .root_password
+        .filter(|p| !p.trim().is_empty())
+        .unwrap_or_else(|| generate_random_password(32));
 
-    let install_cmd = format!(
-        "sudo mkdir -p /data/postgres-data && \
-         sudo chmod 700 /data/postgres-data && \
-         sudo docker rm -f masterdeploy-postgres 2>/dev/null || true && \
-         sudo docker run -d \
-           --name masterdeploy-postgres \
-           --restart always \
-           -p {port}:5432 \
-           -v /data/postgres-data:/var/lib/postgresql/data \
-           -e POSTGRES_PASSWORD='{root_pass}' \
-           postgres:16-alpine && \
-         while sudo iptables -D DOCKER-USER -p tcp --dport {port} -j DROP 2>/dev/null; do :; done; \
-         sudo iptables -I DOCKER-USER 1 -p tcp --dport {port} -j ACCEPT 2>/dev/null || true && \
-         sudo ufw allow {port}/tcp 2>/dev/null || true && \
-         sudo ufw reload 2>/dev/null || true",
-        port = port,
-        root_pass = root_pass
-    );
+    if root_pass.contains('\n') || root_pass.contains('\r') || root_pass.contains('\0') {
+        return Err((StatusCode::BAD_REQUEST, "Root şifrəsində kontrol simvolları ola bilməz".to_string()));
+    }
 
-    match run_ssh_quick(&server, &state.db, &install_cmd).await {
+    let install_cmd = build_postgres_install_cmd(port);
+
+    let stdin_pass = format!("{}\n", root_pass);
+    match run_ssh_quick_with_stdin(&state.executor, &server, &state.db, &install_cmd, Some(&stdin_pass), &[&root_pass]).await {
         Ok(_) => {
             // server_plugins cədvəlində qeydiyyat aparırıq
             let rec_id = Uuid::new_v4().to_string();
@@ -256,13 +262,18 @@ pub async fn create_database(
 
     let db_name = format!("db_{}", clean_app_name);
     let db_user = format!("user_{}", clean_app_name);
+    if let Err(e) = crate::utils::validate_pg_identifier(&db_name)
+        .and_then(|_| crate::utils::validate_pg_identifier(&db_user))
+    {
+        return Err((StatusCode::BAD_REQUEST, e.to_string()));
+    }
+
     let db_password = generate_random_password(24);
     let port: i64 = 5432;
 
-    // PostgreSQL daxilində user və database yaradılması üçün SQL
-    let create_sql = format!(
-        "sudo docker exec -i masterdeploy-postgres psql -U postgres << 'EOF'\n\
-         DO $$\n\
+    // PostgreSQL daxilində user və database yaradılması üçün SQL (şifrə SSH CLI arqumentinə deyil, stdin-ə yazılır)
+    let create_sql_payload = format!(
+        "DO $$\n\
          BEGIN\n\
            IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = '{user}') THEN\n\
              CREATE USER \"{user}\" WITH ENCRYPTED PASSWORD '{pass}';\n\
@@ -273,30 +284,49 @@ pub async fn create_database(
          $$;\n\
          SELECT 'CREATE DATABASE \"{db}\" OWNER \"{user}\"' WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = '{db}')\\gexec\n\
          GRANT ALL PRIVILEGES ON DATABASE \"{db}\" TO \"{user}\";\n\
-         ALTER DATABASE \"{db}\" OWNER TO \"{user}\";\n\
-         EOF",
+         ALTER DATABASE \"{db}\" OWNER TO \"{user}\";\n",
         user = db_user,
         pass = db_password,
         db = db_name
     );
 
-    if let Err(e) = run_ssh_quick(&server, &state.db, &create_sql).await {
-        return Err((StatusCode::INTERNAL_SERVER_ERROR, format!("Baza yaradılarkən xəta: {}", e)));
+    let create_cmd = "sudo docker exec -i masterdeploy-postgres psql -v ON_ERROR_STOP=1 -U postgres";
+    if let Err(e) = run_ssh_quick_with_stdin(
+        &state.executor,
+        &server,
+        &state.db,
+        create_cmd,
+        Some(&create_sql_payload),
+        &[&db_password],
+    )
+    .await
+    {
+        let masked_err = crate::utils::mask_secrets(&e, &[&db_password]);
+        return Err((StatusCode::INTERNAL_SERVER_ERROR, format!("Baza yaradılarkən xəta: {}", masked_err)));
     }
 
     // PostgreSQL 15/16 üçün public schema icazələrinin verilməsi (Cədvəl yaratma xətasının qarşısını alır)
-    let schema_perm_sql = format!(
-        "sudo docker exec -i masterdeploy-postgres psql -U postgres -d {db} << 'EOF'\n\
-         GRANT ALL ON SCHEMA public TO \"{user}\";\n\
+    let schema_perm_payload = format!(
+        "GRANT ALL ON SCHEMA public TO \"{user}\";\n\
          GRANT ALL PRIVILEGES ON ALL TABLES IN SCHEMA public TO \"{user}\";\n\
          GRANT ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public TO \"{user}\";\n\
          ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO \"{user}\";\n\
-         ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON SEQUENCES TO \"{user}\";\n\
-         EOF",
-        user = db_user,
-        db = db_name
+         ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON SEQUENCES TO \"{user}\";\n",
+        user = db_user
     );
-    let _ = run_ssh_quick(&server, &state.db, &schema_perm_sql).await;
+    let schema_perm_cmd = format!(
+        "sudo docker exec -i masterdeploy-postgres psql -v ON_ERROR_STOP=1 -U postgres -d {}",
+        crate::utils::shell_escape(&db_name)
+    );
+    let _ = run_ssh_quick_with_stdin(
+        &state.executor,
+        &server,
+        &state.db,
+        &schema_perm_cmd,
+        Some(&schema_perm_payload),
+        &[&db_password],
+    )
+    .await;
 
     // Serverdə port 5432-ni həm DOCKER-USER iptables, həm də UFW-də xaricə tam açırıq
     let firewall_cmd = format!(
@@ -307,7 +337,7 @@ pub async fn create_database(
          sudo ufw reload 2>/dev/null || true",
         port = port
     );
-    let _ = run_ssh_quick(&server, &state.db, &firewall_cmd).await;
+    let _ = run_ssh_quick(&state.executor, &server, &state.db, &firewall_cmd).await;
 
     let connection_string = format!(
         "postgresql://{user}:{pass}@{host}:{port}/{db}",
@@ -373,7 +403,7 @@ pub async fn list_databases(
     State(state): State<AppState>,
     AxumPath(server_id): AxumPath<String>,
 ) -> Result<Json<Vec<PostgresDbRecord>>, (StatusCode, String)> {
-    let records = sqlx::query_as::<_, PostgresDbRecord>(
+    let mut records = sqlx::query_as::<_, PostgresDbRecord>(
         "SELECT id, server_id, app_name, db_name, db_user, db_password, port, connection_string, created_at \
          FROM postgres_databases WHERE server_id = ? ORDER BY created_at DESC"
     )
@@ -381,6 +411,11 @@ pub async fn list_databases(
     .fetch_all(&state.db)
     .await
     .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+    for rec in &mut records {
+        rec.db_password = "********".to_string();
+        rec.connection_string = crate::utils::mask_postgres_connection_string(&rec.connection_string);
+    }
 
     Ok(Json(records))
 }
@@ -390,16 +425,25 @@ pub async fn delete_database(
     AxumPath((server_id, db_name)): AxumPath<(String, String)>,
 ) -> Result<Json<bool>, (StatusCode, String)> {
     let server = get_server_by_id(&state.db, &server_id).await?;
+    if let Err(e) = crate::utils::validate_pg_identifier(&db_name) {
+        return Err((StatusCode::BAD_REQUEST, e.to_string()));
+    }
 
-    let drop_sql = format!(
-        "sudo docker exec -i masterdeploy-postgres psql -U postgres << 'EOF'\n\
-         SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '{db}';\n\
-         DROP DATABASE IF EXISTS {db};\n\
-         EOF",
+    let drop_sql_payload = format!(
+        "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '{db}';\n\
+         DROP DATABASE IF EXISTS \"{db}\";\n",
         db = db_name
     );
 
-    let _ = run_ssh_quick(&server, &state.db, &drop_sql).await;
+    let _ = run_ssh_quick_with_stdin(
+        &state.executor,
+        &server,
+        &state.db,
+        "sudo docker exec -i masterdeploy-postgres psql -U postgres",
+        Some(&drop_sql_payload),
+        &[],
+    )
+    .await;
 
     let _ = sqlx::query("DELETE FROM postgres_databases WHERE server_id = ? AND db_name = ?")
         .bind(&server_id)
@@ -427,19 +471,16 @@ pub async fn whitelist_ip(
 ) -> Result<Json<bool>, (StatusCode, String)> {
     let server = get_server_by_id(&state.db, &server_id).await?;
     let port = input.port.unwrap_or(5432);
-    let ip = input.client_ip.trim();
-
-    if ip.is_empty() {
-        return Err((StatusCode::BAD_REQUEST, "IP ünvanı boş ola bilməz".to_string()));
-    }
+    let ip = validate_ip_or_cidr(&input.client_ip)
+        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
 
     let ufw_cmd = format!(
         "sudo ufw allow from {ip} to any port {port} proto tcp 2>/dev/null || true && sudo ufw reload 2>/dev/null || true",
-        ip = ip,
+        ip = crate::utils::shell_escape(&ip),
         port = port
     );
 
-    match run_ssh_quick(&server, &state.db, &ufw_cmd).await {
+    match run_ssh_quick(&state.executor, &server, &state.db, &ufw_cmd).await {
         Ok(_) => {
             add_activity_log_pro(
                 &state.db,
@@ -469,7 +510,7 @@ pub async fn get_port_status(
         port = port
     );
 
-    let is_blocked = match run_ssh_quick(&server, &state.db, &check_cmd).await {
+    let is_blocked = match run_ssh_quick(&state.executor, &server, &state.db, &check_cmd).await {
         Ok(out) => !out.trim().is_empty(),
         Err(_) => false,
     };
@@ -515,7 +556,7 @@ pub async fn toggle_port_exposure(
         )
     };
 
-    match run_ssh_quick(&server, &state.db, &cmd).await {
+    match run_ssh_quick(&state.executor, &server, &state.db, &cmd).await {
         Ok(_) => {
             let msg = if input.open {
                 format!("PostgreSQL portu ({}) xaricə açıldı (istənilən IP qoşula bilər)", port)

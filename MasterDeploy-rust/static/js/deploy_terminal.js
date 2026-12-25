@@ -1,3 +1,95 @@
+// Concurrency and lifecycle guards for deploy terminal
+let currentTerminalSessionId = 0;
+let currentLogAbortController = null;
+let isFetchingLogs = false;
+let isLogPollingActive = false;
+let lastCommittedLog = '';
+let currentLogOffset = 0;
+let currentLogRevision = null;
+let accumulatedDeployLogs = '';
+let consecutivePollFailures = 0;
+const LOG_CHUNK_LIMIT = 65536;
+const MAX_CONSECUTIVE_POLL_FAILURES = 10;
+
+function escapeHtml(str) {
+    if (!str) return '';
+    return str
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#039;');
+}
+
+function renderLogsIncremental(terminal, newLogs, status) {
+    if (!terminal) return;
+    // Raw logs must never inherit the loading placeholder's translation binding.
+    terminal.removeAttribute('data-i18n');
+
+    if (!newLogs && (status === 'failed' || status === 'cancelled')) {
+        terminal.innerText = "[SERVER] Xəta baş verdi və ya yayım ləğv edildi. Loq tapılmadı.";
+        lastCommittedLog = '';
+        return;
+    }
+    if (!newLogs) {
+        terminal.innerHTML = '';
+        lastCommittedLog = '';
+        return;
+    }
+
+    const isNearBottom = lastCommittedLog === '' || (terminal.scrollHeight - terminal.scrollTop - terminal.clientHeight <= 60);
+
+    const existingPartial = terminal.querySelector('#terminal-partial-line');
+    if (existingPartial) {
+        existingPartial.remove();
+    }
+
+    if (lastCommittedLog && newLogs.startsWith(lastCommittedLog)) {
+        const remainder = newLogs.slice(lastCommittedLog.length);
+        const lastNl = remainder.lastIndexOf('\n');
+
+        if (lastNl !== -1) {
+            const completedChunk = remainder.slice(0, lastNl + 1);
+            const trailingPartial = remainder.slice(lastNl + 1);
+
+            terminal.insertAdjacentHTML('beforeend', formatLogsToHtml(completedChunk));
+            lastCommittedLog += completedChunk;
+
+            if (trailingPartial.length > 0) {
+                const escaped = escapeHtml(stripAnsi(trailingPartial));
+                terminal.insertAdjacentHTML('beforeend', '<span id="terminal-partial-line">' + escaped + '</span>');
+            }
+        } else {
+            const escaped = escapeHtml(stripAnsi(remainder));
+            terminal.insertAdjacentHTML('beforeend', '<span id="terminal-partial-line">' + escaped + '</span>');
+        }
+    } else {
+        terminal.innerHTML = '';
+        lastCommittedLog = '';
+
+        const lastNl = newLogs.lastIndexOf('\n');
+        if (lastNl !== -1) {
+            const completedChunk = newLogs.slice(0, lastNl + 1);
+            const trailingPartial = newLogs.slice(lastNl + 1);
+
+            terminal.innerHTML = formatLogsToHtml(completedChunk);
+            lastCommittedLog = completedChunk;
+
+            if (trailingPartial.length > 0) {
+                const escaped = escapeHtml(stripAnsi(trailingPartial));
+                terminal.insertAdjacentHTML('beforeend', '<span id="terminal-partial-line">' + escaped + '</span>');
+            }
+        } else {
+            const escaped = escapeHtml(stripAnsi(newLogs));
+            terminal.insertAdjacentHTML('beforeend', '<span id="terminal-partial-line">' + escaped + '</span>');
+        }
+    }
+
+    if (isNearBottom) {
+        terminal.scrollTop = terminal.scrollHeight;
+    }
+}
+
 async function deployApp(id, noCache = true) {
     try {
         stopLogPolling();
@@ -13,11 +105,11 @@ async function deployApp(id, noCache = true) {
             const timeEl = el.querySelector('.stage-time');
             if (timeEl) timeEl.innerText = '--';
             const descEl = el.querySelector('.stage-desc');
-            if (descEl) descEl.innerText = 'Gözlənilir';
+            if (descEl) descEl.innerText = (window.mdI18n ? (descEl.setAttribute("data-i18n", "ui.54"), window.mdI18n.t("ui.54")) : 'Gözlənilir');
         });
         const statusDot = document.getElementById('stream-status-dot');
         if (statusDot) {
-            statusDot.innerText = 'Başladılır... 🔄';
+            statusDot.innerText = (window.mdI18n ? (statusDot.setAttribute("data-i18n", "ui.29"), window.mdI18n.t("ui.29")) : 'Başladılır... 🔄');
             statusDot.style.color = '#00d2ff';
         }
 
@@ -29,17 +121,43 @@ async function deployApp(id, noCache = true) {
         const res = await fetch(url, { method: 'POST' });
         if (res.ok) {
             const deployment = await res.json();
-            addActivityLog(`Deploy başladıldı: ${appName}`, 'deploy');
+            if (deployment.status === 'queued') {
+                if (statusDot) {
+                    statusDot.innerText = (window.mdI18n ? (statusDot.setAttribute("data-i18n", "ui.28"), window.mdI18n.t("ui.28")) : 'Növbədə gözləyir ⏳');
+                    statusDot.style.color = '#f59e0b';
+                }
+                addActivityLog(`Deploy növbəyə alındı: ${appName}`, 'deploy');
+            } else {
+                addActivityLog(`Deploy başladıldı: ${appName}`, 'deploy');
+            }
             loadApplications();
             viewLogs(id, true, deployment.id);
         } else {
             const errText = await res.text();
-            addActivityLog(`Deploy uğursuz: ${appName}`, 'error');
-            showInfoCard('❌ Xəta', 'Deploy başladıla bilmədi', errText);
+            let errMsg = errText;
+            let errTitle = (window.mdI18n ? window.mdI18n.t("ui.43") : "Deploy başladıla bilmədi");
+            let errIcon = (window.mdI18n ? window.mdI18n.t("ui.45") : "❌ Xəta");
+            try {
+                const parsed = JSON.parse(errText);
+                if (parsed && parsed.message) errMsg = parsed.message;
+                if (res.status === 429 || parsed.error === 'queue_full') {
+                    errIcon = (window.mdI18n ? window.mdI18n.t("ui.46") : "⏳ Növbə Doludur");
+                    errTitle = (window.mdI18n ? window.mdI18n.t("ui.44") : "Deploy növbəsi doludur");
+                }
+            } catch (_) {}
+            if (terminal) {
+                terminal.innerHTML = `<span style="color: #ff9100; font-weight: 500;">${escapeHtml(errMsg)}</span>\n`;
+            }
+            if (statusDot) {
+                statusDot.innerText = res.status === 429 ? 'Növbə doludur ⚠️' : 'Xəta ❌';
+                statusDot.style.color = res.status === 429 ? '#ff9100' : 'var(--danger-color)';
+            }
+            addActivityLog(`Deploy rədd edildi: ${appName}`, 'error');
+            showInfoCard(errIcon, errTitle, errMsg);
         }
     } catch (e) {
         addActivityLog('Deploy xətası', 'error');
-        showInfoCard('❌ Deploy Xətası', 'Serverdən cavab gəlmədi.', e.message);
+        showInfoCard('❌ Deploy Xətası', (window.mdI18n ? window.mdI18n.t("ui.47") : "Serverdən cavab gəlmədi."), e.message);
     }
 }
 
@@ -48,10 +166,10 @@ async function cancelActiveDeployment() {
     if (!currentActiveDeploymentId) return;
     showConfirmCard({
         icon: '🛑',
-        title: 'Yayımı Ləğv Et?',
-        subtitle: 'Cari deployment dayandırılacaq',
-        body: 'Bu yayımı ləğv etmək istədiyinizdən əminsiniz?',
-        confirmText: '🛑 Bəli, Ləğv Et',
+        title: (window.mdI18n ? window.mdI18n.t("ui.39") : "Yayımı Ləğv Et?"),
+        subtitle: (window.mdI18n ? window.mdI18n.t("ui.40") : "Cari deployment dayandırılacaq"),
+        body: (window.mdI18n ? window.mdI18n.t("ui.41") : "Bu yayımı ləğv etmək istədiyinizdən əminsiniz?"),
+        confirmText: (window.mdI18n ? window.mdI18n.t("ui.42") : "🛑 Bəli, Ləğv Et"),
         confirmStyle: 'background: #ff9100; color: white;',
         onConfirm: async () => {
             try {
@@ -61,6 +179,13 @@ async function cancelActiveDeployment() {
                     if (result) {
                         document.getElementById('cancel-deploy-btn').style.display = 'none';
                         document.getElementById('terminal-body').innerText += "\n[MƏLUMAT] Ləğv etmə sorğusu göndərildi...\n";
+                        const dotEl = document.getElementById('stream-status-dot');
+                        if (dotEl) {
+                            dotEl.innerText = (window.mdI18n ? (dotEl.setAttribute("data-i18n", "ui.35"), window.mdI18n.t("ui.35")) : 'Ləğv edildi 🛑');
+                            dotEl.style.color = '#ff9800';
+                        }
+                        if (typeof loadApplications === 'function') loadApplications();
+                        if (typeof loadAppDeployments === 'function' && currentAppId) loadAppDeployments(currentAppId);
                         addActivityLog('Yayım ləğv edildi', 'delete');
                     }
                 }
@@ -75,17 +200,35 @@ async function cancelActiveDeployment() {
 function viewLogs(appId, switchMainTab = true, specificDeployId = null) {
     if (switchMainTab) { switchTab('app-details'); switchAppTab('logs'); }
 
+    // Terminate any previous session and advance session ID
+    stopLogPolling();
+    stopRuntimeLogPolling();
+
+    const sessionId = ++currentTerminalSessionId;
+    isLogPollingActive = true;
+    lastCommittedLog = '';
+    lastSeenLog = '';
+    currentLogOffset = 0;
+    currentLogRevision = null;
+    accumulatedDeployLogs = '';
+    consecutivePollFailures = 0;
+
     const terminal = document.getElementById('terminal-body');
-    terminal.innerText = 'Yayım loqları yüklənir...';
-    document.getElementById('cancel-deploy-btn').style.display = 'none';
-    document.getElementById('stuck-warning-banner').style.display = 'none';
-    document.getElementById('last-update-badge').innerText = '';
-    document.getElementById('stream-status-dot').innerText = 'Loqlar yüklənir...';
-    document.getElementById('stream-status-dot').style.color = '#ccc';
+    if (terminal) terminal.innerText = (window.mdI18n ? (window.mdI18n.t("ui.27")) : 'Yayım loqları yüklənir...');
+    const cancelBtn = document.getElementById('cancel-deploy-btn');
+    if (cancelBtn) cancelBtn.style.display = 'none';
+    const stuckBanner = document.getElementById('stuck-warning-banner');
+    if (stuckBanner) stuckBanner.style.display = 'none';
+    const badge = document.getElementById('last-update-badge');
+    if (badge) badge.innerText = '';
+    const statusDot = document.getElementById('stream-status-dot');
+    if (statusDot) {
+        statusDot.innerText = (window.mdI18n ? (statusDot.setAttribute("data-i18n", "ui.56"), window.mdI18n.t("ui.56")) : 'Loqlar yüklənir...');
+        statusDot.style.color = '#ccc';
+    }
     currentActiveDeploymentId = specificDeployId || null;
     currentAppId = appId;
     lastUpdateTime = Date.now();
-    lastSeenLog = '';
     
     // Reset global deployment timing variables
     currentDeploymentCreatedAt = null;
@@ -95,15 +238,14 @@ function viewLogs(appId, switchMainTab = true, specificDeployId = null) {
     document.querySelectorAll('.stage-item').forEach(el => {
         el.style.opacity = '0.4';
         el.style.color = 'var(--text-secondary)';
-        el.querySelector('.stage-icon').innerHTML = '⚪';
-        el.querySelector('.stage-time').innerText = '--';
+        const iconEl = el.querySelector('.stage-icon');
+        if (iconEl) iconEl.innerHTML = '⚪';
+        const timeEl = el.querySelector('.stage-time');
+        if (timeEl) timeEl.innerText = '--';
     });
 
     // Default to showing Build content tab
     switchLogPanel('build');
-
-    stopLogPolling();
-    stopRuntimeLogPolling();
 
     // Ticker to update "Last update: Xs ago" badge every second
     startUpdateBadgeTimer();
@@ -112,113 +254,241 @@ function viewLogs(appId, switchMainTab = true, specificDeployId = null) {
     async function initLogs() {
         if (!currentActiveDeploymentId || currentActiveDeploymentId === 'null' || currentActiveDeploymentId === 'undefined') {
             currentActiveDeploymentId = null;
+            let initController = null;
             try {
-                const res = await fetch(`/api/deployments/${appId}`);
+                if (currentTerminalSessionId !== sessionId || !isLogPollingActive) return;
+                initController = new AbortController();
+                currentLogAbortController = initController;
+                const res = await fetch(`/api/deployments/${appId}?limit=1&offset=0`, { signal: initController.signal });
+                if (currentTerminalSessionId !== sessionId || !isLogPollingActive || currentAppId !== appId) return;
                 if (res.ok) {
                     const deployments = await res.json();
+                    if (currentTerminalSessionId !== sessionId || !isLogPollingActive || currentAppId !== appId) return;
                     if (deployments && deployments.length > 0) {
                         currentActiveDeploymentId = deployments[0].id;
                     }
                 }
             } catch (e) {
-                console.error("Error fetching deployments list", e);
+                if (e.name !== 'AbortError') {
+                    console.error("Error fetching deployments list", e);
+                }
+            } finally {
+                // Köhnə sorğunun finally bloku yeni sessiyanın controller-ini dəyişə bilməz
+                if (currentTerminalSessionId === sessionId && currentLogAbortController === initController) {
+                    currentLogAbortController = null;
+                }
             }
         }
         
+        if (currentTerminalSessionId !== sessionId || !isLogPollingActive) return;
+
         if (!currentActiveDeploymentId || currentActiveDeploymentId === 'null' || currentActiveDeploymentId === 'undefined') {
-            terminal.innerText = "[MƏLUMAT] Bu layihə üçün hələ heç bir yayım (deploy) edilməyib.";
-            const statusDot = document.getElementById('stream-status-dot');
-            if (statusDot) statusDot.innerText = 'Yayım yoxdur';
-            stopLogPolling();
+            if (terminal) terminal.innerText = "[MƏLUMAT] Bu layihə üçün hələ heç bir yayım (deploy) edilməyib.";
+            const sDot = document.getElementById('stream-status-dot');
+            if (sDot) sDot.innerText = 'Yayım yoxdur';
+            if (currentTerminalSessionId === sessionId) {
+                stopLogPolling();
+            }
             return;
         }
 
-        // Poll logs every 1 second
-        logInterval = setInterval(async () => {
-            if (!currentActiveDeploymentId || currentActiveDeploymentId === 'null' || currentActiveDeploymentId === 'undefined') {
-                stopLogPolling();
+        async function pollTick() {
+            if(document.hidden || navigator.onLine===false)return;
+            const panel=document.getElementById('subtab-logs');
+            if(panel && !panel.getClientRects().length)return;
+            if (currentTerminalSessionId !== sessionId || !isLogPollingActive || !currentActiveDeploymentId) {
+                if (currentTerminalSessionId === sessionId) {
+                    stopLogPolling();
+                }
                 return;
             }
+
+            // 1. Eyni terminal/sessiya üçün sorğuların üst-üstə düşməsinin qarşısını alırıq
+            if (isFetchingLogs) {
+                return;
+            }
+
+            const targetDeployId = currentActiveDeploymentId;
+            isFetchingLogs = true;
+            const pollController = new AbortController();
+            currentLogAbortController = pollController;
+
+            let scheduleFastDrain = false;
             try {
-                const res = await fetch(`/api/deployments/single/${currentActiveDeploymentId}`);
-                if (!res.ok) {
-                    // Əgər tapılmırsa polling-i dayandırırıq
-                    stopLogPolling();
+                const revParam = currentLogRevision !== null ? `&revision=${encodeURIComponent(currentLogRevision)}` : '';
+                const res = await fetch(
+                    `/api/deployments/single/${targetDeployId}/logs?offset=${currentLogOffset}&limit=${LOG_CHUNK_LIMIT}${revParam}`,
+                    {
+                        signal: pollController.signal,
+                        headers: { 'Cache-Control': 'no-cache' }
+                    }
+                );
+
+                // 2. Deploy dəyişibsə, terminal bağlanıbsa və ya sessiya dəyişibsə cavabı atırıq
+                if (currentTerminalSessionId !== sessionId || !isLogPollingActive || currentActiveDeploymentId !== targetDeployId) {
                     return;
                 }
+
+                if (!res.ok) {
+                    // Daimi client xətalarında (401/403/404) polling dayandırılır; 5xx keçici xətalarda reconnect cəhdi edilir
+                    if (res.status < 500 || ++consecutivePollFailures >= MAX_CONSECUTIVE_POLL_FAILURES) {
+                        if (currentTerminalSessionId === sessionId) {
+                            stopLogPolling();
+                        }
+                    }
+                    return;
+                }
+
                 const latest = await res.json();
+
+                if (currentTerminalSessionId !== sessionId || !isLogPollingActive || currentActiveDeploymentId !== targetDeployId || latest.id !== targetDeployId) {
+                    return;
+                }
+
+                consecutivePollFailures = 0;
                 currentDeploymentCreatedAt = latest.created_at;
                 currentDeploymentStatus = latest.status;
+                if (typeof latest.revision === 'number') {
+                    currentLogRevision = latest.revision;
+                }
 
-                // Only update terminal if log has changed
-                if (latest.logs !== lastSeenLog) {
-                    const isNearBottom = lastSeenLog === '' || terminal.scrollHeight - terminal.scrollTop <= terminal.clientHeight + 50;
-                    if (!latest.logs && (latest.status === 'failed' || latest.status === 'cancelled')) {
-                        terminal.innerText = "[SERVER] Xəta baş verdi və ya yayım ləğv edildi. Loq tapılmadı.";
-                    } else if (latest.logs) {
-                        terminal.innerHTML = formatLogsToHtml(latest.logs);
-                    }
-                    if (isNearBottom) {
-                        terminal.scrollTop = terminal.scrollHeight;
-                    }
-                    lastSeenLog = latest.logs;
+                const isDoneStatus = typeof latest.is_finished === 'boolean'
+                    ? latest.is_finished
+                    : (Boolean(latest.finished_at) || ['success', 'failed', 'stopped'].includes(latest.status));
+
+                if (latest.reset) {
+                    accumulatedDeployLogs = latest.chunk || '';
+                    lastCommittedLog = '';
+                    lastSeenLog = '';
+                    if (terminal) terminal.innerHTML = '';
+                    currentLogOffset = typeof latest.next_offset === 'number' ? latest.next_offset : 0;
+                    renderLogsIncremental(terminal, accumulatedDeployLogs, latest.status);
+                    lastSeenLog = accumulatedDeployLogs;
                     lastUpdateTime = Date.now();
-                    const stuckBanner = document.getElementById('stuck-warning-banner');
-                    if (stuckBanner) stuckBanner.style.display = 'none';
+                    const sBanner = document.getElementById('stuck-warning-banner');
+                    if (sBanner) sBanner.style.display = 'none';
+                } else {
+                    const deltaChunk = typeof latest.chunk === 'string' ? latest.chunk : '';
+                    if (typeof latest.next_offset === 'number') {
+                        currentLogOffset = latest.next_offset;
+                    }
+                    if (deltaChunk.length > 0) {
+                        accumulatedDeployLogs += deltaChunk;
+                        renderLogsIncremental(terminal, accumulatedDeployLogs, latest.status);
+                        lastSeenLog = accumulatedDeployLogs;
+                        lastUpdateTime = Date.now();
+                        const sBanner = document.getElementById('stuck-warning-banner');
+                        if (sBanner) sBanner.style.display = 'none';
+                    } else if (!accumulatedDeployLogs && isDoneStatus) {
+                        renderLogsIncremental(terminal, '', latest.status);
+                    }
                 }
 
                 // Show/hide cancel button depending on deployment state
-                if (latest.status === 'building' || latest.status === 'deploying') {
-                    document.getElementById('cancel-deploy-btn').style.display = 'inline-block';
-                } else {
-                    document.getElementById('cancel-deploy-btn').style.display = 'none';
+                const cBtn = document.getElementById('cancel-deploy-btn');
+                if (cBtn) {
+                    if (latest.status === 'queued' || latest.status === 'building' || latest.status === 'deploying') {
+                        cBtn.style.display = 'inline-block';
+                    } else {
+                        cBtn.style.display = 'none';
+                    }
                 }
 
-                // Update UI stage indicators based on log contents
-                updateDeploymentStages(latest.logs || '', latest.status);
+                // Update UI stage indicators based on accumulated log contents
+                updateDeploymentStages(accumulatedDeployLogs || '', latest.status);
 
-                if (latest.status === 'success' || latest.status === 'failed' || latest.status === 'cancelled' || latest.status === 'stopped') {
-                    stopLogPolling();
-                    loadApplications();
-                    document.getElementById('cancel-deploy-btn').style.display = 'none';
-                    if (updateBadgeTimer) { clearInterval(updateBadgeTimer); updateBadgeTimer = null; }
-                    const badge = document.getElementById('last-update-badge');
-                    const statusDot = document.getElementById('stream-status-dot');
-                    const stuckBanner = document.getElementById('stuck-warning-banner');
-                    if (stuckBanner) stuckBanner.style.display = 'none';
-                    if (badge) {
-                        badge.innerText = `Yayım tamamlandı${getDeploymentTotalTime()}`;
+                if (latest.has_more) {
+                    // Böyük loq və ya ləğv/bitmə son hissəsi qalanda dərhal qalan delta hissəsini çək
+                    scheduleFastDrain = true;
+                } else if (isDoneStatus) {
+                    if (currentTerminalSessionId === sessionId) {
+                        stopLogPolling();
                     }
-                    if (statusDot) {
+                    if (typeof loadApplications === 'function') loadApplications();
+                    if (cBtn) cBtn.style.display = 'none';
+                    if (updateBadgeTimer) { clearInterval(updateBadgeTimer); updateBadgeTimer = null; }
+                    const badgeEl = document.getElementById('last-update-badge');
+                    const dotEl = document.getElementById('stream-status-dot');
+                    const sBanner = document.getElementById('stuck-warning-banner');
+                    if (sBanner) sBanner.style.display = 'none';
+                    if (badgeEl) {
+                        badgeEl.innerText = `Yayım tamamlandı${getDeploymentTotalTime()}`;
+                    }
+                    if (dotEl) {
                         if (latest.status === 'success') {
-                            statusDot.innerText = 'Tamamlandı ✅';
-                            statusDot.style.color = 'var(--success-color)';
+                            dotEl.innerText = (window.mdI18n ? (dotEl.setAttribute("data-i18n", "ui.32"), window.mdI18n.t("ui.32")) : 'Tamamlandı ✅');
+                            dotEl.style.color = 'var(--success-color)';
                             const linkBtn = document.getElementById('deploy-app-link-btn');
                             if (linkBtn) linkBtn.style.display = 'inline-block';
                         } else if (latest.status === 'stopped') {
-                            statusDot.innerText = 'Dayandırıldı ⚪';
-                            statusDot.style.color = '#757575';
+                            dotEl.innerText = (window.mdI18n ? (dotEl.setAttribute("data-i18n", "ui.33"), window.mdI18n.t("ui.33")) : 'Dayandırıldı ⚪');
+                            dotEl.style.color = '#757575';
                         } else {
-                            statusDot.innerText = 'Dayandırıldı ❌';
-                            statusDot.style.color = 'var(--danger-color)';
+                            dotEl.innerText = (window.mdI18n ? (dotEl.setAttribute("data-i18n", "ui.34"), window.mdI18n.t("ui.34")) : 'Dayandırıldı ❌');
+                            dotEl.style.color = 'var(--danger-color)';
                         }
                     }
                     if (latest.status === 'cancelled') {
                         document.querySelectorAll('.stage-item').forEach(el => {
                             const iconEl = el.querySelector('.stage-icon');
-                            if (iconEl.innerHTML.includes('🔄') || iconEl.innerHTML === '⚪') {
+                            if (iconEl && (iconEl.innerHTML.includes('🔄') || iconEl.innerHTML === '⚪')) {
                                 el.style.opacity = '1.0';
                                 el.style.color = '#ff1744';
                                 iconEl.innerHTML = '❌';
-                                el.querySelector('.stage-time').innerText = 'Ləğv edildi';
+                                const timeEl = el.querySelector('.stage-time');
+                                if (timeEl) timeEl.innerText = (window.mdI18n ? (timeEl.setAttribute("data-i18n", "ui.55"), window.mdI18n.t("ui.55")) : 'Ləğv edildi');
                             }
                         });
                     }
+                } else if (latest.status === 'cancelled') {
+                    const dotEl = document.getElementById('stream-status-dot');
+                    if (dotEl) {
+                        dotEl.innerText = (window.mdI18n ? (dotEl.setAttribute("data-i18n", "ui.36"), window.mdI18n.t("ui.36")) : 'Ləğv edilir (son loqlar gözlənilir)...');
+                        dotEl.style.color = '#ff9800';
+                    }
+                } else {
+                    const dotEl = document.getElementById('stream-status-dot');
+                    if (dotEl) {
+                        if (latest.status === 'queued') {
+                            dotEl.innerText = (window.mdI18n ? (dotEl.setAttribute("data-i18n", "ui.28"), window.mdI18n.t("ui.28")) : 'Növbədə gözləyir ⏳');
+                            dotEl.style.color = '#f59e0b';
+                        } else if (latest.status === 'building') {
+                            dotEl.innerText = (window.mdI18n ? (dotEl.setAttribute("data-i18n", "ui.30"), window.mdI18n.t("ui.30")) : 'Build gedir 🔨');
+                            dotEl.style.color = '#00d2ff';
+                        } else if (latest.status === 'deploying') {
+                            dotEl.innerText = (window.mdI18n ? (dotEl.setAttribute("data-i18n", "ui.31"), window.mdI18n.t("ui.31")) : 'Deploy olunur 🚀');
+                            dotEl.style.color = '#38bdf8';
+                        }
+                    }
                 }
             } catch (e) {
-                console.error("Error polling logs", e);
+                if (e.name !== 'AbortError') {
+                    console.error("Error polling logs (reconnect kept)", e);
+                    if (++consecutivePollFailures >= MAX_CONSECUTIVE_POLL_FAILURES) {
+                        if (currentTerminalSessionId === sessionId) {
+                            stopLogPolling();
+                        }
+                    }
+                }
+            } finally {
+                // Köhnə sorğunun finally bloku YENİ sessiyanın bayrağını və ya controller-ini sıfırlaya bilməz
+                if (currentTerminalSessionId === sessionId) {
+                    isFetchingLogs = false;
+                    if (currentLogAbortController === pollController) {
+                        currentLogAbortController = null;
+                    }
+                    if (scheduleFastDrain && isLogPollingActive && currentActiveDeploymentId === targetDeployId) {
+                        setTimeout(pollTick, 20);
+                    }
+                }
             }
-        }, 1000);
+        }
+
+        // İlkin sorğu və intervallı polling
+        pollTick();
+        if (currentTerminalSessionId === sessionId && isLogPollingActive) {
+            logInterval = setInterval(pollTick, 1000);
+        }
     }
 
     initLogs();
@@ -236,7 +506,7 @@ function getDeploymentTotalTime() {
         const start = parseSqliteUtcDate(currentDeploymentCreatedAt);
         if (start) {
             let diffMs = 0;
-            if (currentDeploymentStatus === 'building' || currentDeploymentStatus === 'deploying') {
+            if (currentDeploymentStatus === 'queued' || currentDeploymentStatus === 'building' || currentDeploymentStatus === 'deploying') {
                 diffMs = Date.now() - start.getTime();
             } else {
                 let totalSec = 0;
@@ -409,14 +679,14 @@ function updateDeploymentStages(logText, deployStatus = null) {
             el.style.opacity = '1.0';
             el.style.color = '#ff1744'; // danger color
             iconEl.innerHTML = '<svg style="width:12px;height:12px;stroke:#ff1744;fill:none;stroke-width:2.5;stroke-linecap:round;stroke-linejoin:round;" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>';
-            if (descEl) descEl.innerText = stage.failedDesc;
+            if (descEl) if (window.mdI18n) window.mdI18n.bindText(descEl, stage.failedDesc); else descEl.innerText = stage.failedDesc;
             timeEl.innerText = 'Xəta';
             anyFailed = true;
         } else if (hasEnded) {
             el.style.opacity = '1.0';
             el.style.color = '#00e676'; // success color
             iconEl.innerHTML = '<svg style="width:12px;height:12px;stroke:#00e676;fill:none;stroke-width:2.5;stroke-linecap:round;stroke-linejoin:round;" viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"/></svg>';
-            if (descEl) descEl.innerText = stage.successDesc;
+            if (descEl) if (window.mdI18n) window.mdI18n.bindText(descEl, stage.successDesc); else descEl.innerText = stage.successDesc;
 
             // Vaxtı təyin etmək
             if (stage.getTime) {
@@ -428,21 +698,34 @@ function updateDeploymentStages(logText, deployStatus = null) {
             el.style.opacity = '1.0';
             el.style.color = '#00d2ff'; // accent color
             iconEl.innerHTML = '<svg class="spin-icon" style="width:12px;height:12px;stroke:#00d2ff;fill:none;stroke-width:2.5;stroke-linecap:round;stroke-linejoin:round;animation:spin 1s linear infinite;" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg>';
-            if (descEl) descEl.innerText = stage.pendingDesc;
+            if (descEl) if (window.mdI18n) window.mdI18n.bindText(descEl, stage.pendingDesc); else descEl.innerText = stage.pendingDesc;
             timeEl.innerText = 'Gedir...';
         } else {
             el.style.opacity = '0.4';
             el.style.color = 'var(--text-secondary)';
             iconEl.innerHTML = '<span style="width:6px;height:6px;border-radius:50%;background:rgba(255,255,255,0.3);display:inline-block;"></span>';
-            if (descEl) descEl.innerText = 'Gözlənilir';
+            if (descEl) descEl.innerText = (window.mdI18n ? (descEl.setAttribute("data-i18n", "ui.54"), window.mdI18n.t("ui.54")) : 'Gözlənilir');
             timeEl.innerText = '--';
         }
     });
 }
 
 function stopLogPolling() {
+    isLogPollingActive = false;
+    isFetchingLogs = false;
+    currentLogOffset = 0;
+    currentLogRevision = null;
+    accumulatedDeployLogs = '';
+    consecutivePollFailures = 0;
+    currentTerminalSessionId++;
     if (logInterval) {
         clearInterval(logInterval);
         logInterval = null;
+    }
+    if (currentLogAbortController) {
+        try {
+            currentLogAbortController.abort();
+        } catch (_) {}
+        currentLogAbortController = null;
     }
 }

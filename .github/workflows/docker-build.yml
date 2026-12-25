@@ -1,9 +1,6 @@
-name: Build and Push Docker Image
+name: Optional CI Verification
 
 on:
-  push:
-    branches:
-      - main
   workflow_dispatch:
 
 env:
@@ -11,7 +8,137 @@ env:
   IMAGE_NAME: ${{ github.repository }}
 
 jobs:
+  test-masterdeploy:
+    name: MasterDeploy Rust Backend Tests
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust Toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo Dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            MasterDeploy-rust/target/
+          key: ${{ runner.os }}-cargo-${{ hashFiles('MasterDeploy-rust/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-
+
+      - name: Run MasterDeploy Unit & Integration Tests
+        run: |
+          cargo test --locked --manifest-path MasterDeploy-rust/Cargo.toml
+
+      - name: Build release binary
+        run: cargo build --locked --release --manifest-path MasterDeploy-rust/Cargo.toml
+
+  test-terminal-browser:
+    name: Deploy Terminal Browser Acceptance Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: 'npm'
+          cache-dependency-path: codeneuron/package-lock.json
+
+      - name: Install Dependencies
+        run: |
+          npm ci --prefix codeneuron
+
+      - name: Verify frontend translation and cache behavior
+        run: node --test scripts/test_i18n.cjs scripts/test_api_cache_races.cjs
+
+      - name: Install Google Chrome Stable
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y wget gnupg
+          wget -q -O - https://dl.google.com/linux/linux_signing_key.pub | sudo apt-key add -
+          sudo sh -c 'echo "deb [arch=amd64] http://dl.google.com/linux/chrome/deb/ stable main" >> /etc/apt/sources.list.d/google-chrome.list'
+          sudo apt-get update
+          sudo apt-get install -y google-chrome-stable
+
+      - name: Run Terminal Scenarios Browser Acceptance Test
+        env:
+          CHROME_PATH: /usr/bin/google-chrome
+          TEST_PORT: 3899
+        run: |
+          node scripts/test_terminal_scenarios.js optimized
+
+  test-codeneuron:
+    name: CodeNeuron Build and Test Suite
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: 'npm'
+          cache-dependency-path: codeneuron/package-lock.json
+
+      - name: Install CodeNeuron Dependencies
+        run: |
+          npm ci --prefix codeneuron
+
+      - name: CodeNeuron TypeScript Build
+        run: |
+          npm run build --prefix codeneuron
+
+      - name: Run CodeNeuron Vitest Suite
+        run: |
+          npm test --prefix codeneuron
+
+  test-real-deploy:
+    name: Real Docker Deploy and Rollback
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build release image locally
+        run: docker build --tag masterdeploy:ci-acceptance MasterDeploy-rust
+
+      - name: Verify application deployment and rollback
+        shell: pwsh
+        run: |
+          & pwsh -NoProfile -File scripts/test_phase_e_real_deploy.ps1 -Image masterdeploy:ci-acceptance *> phase-e-acceptance.log
+          $acceptanceExit = $LASTEXITCODE
+          Get-Content -LiteralPath phase-e-acceptance.log
+          exit $acceptanceExit
+
+      - name: Save deployment and rollback test evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: real-deploy-acceptance
+          path: phase-e-acceptance.log
+          if-no-files-found: ignore
+
   build-and-push:
+    name: Build & Push Docker Image
+    needs: [test-masterdeploy, test-terminal-browser, test-codeneuron, test-real-deploy]
+    # Releases are built and pushed locally with scripts/build_masterdeploy_release.ps1.
+    if: ${{ false }}
     runs-on: ubuntu-latest
     permissions:
       contents: read

@@ -2,9 +2,9 @@
                 <header class="tab-header" style="margin-bottom: 1.5rem;">
                     <h2 style="display: flex; align-items: center; gap: 8px;">
                         <i data-lucide="key-round" style="width: 24px; height: 24px; color: #facc15;"></i>
-                        <span>Açarlar və Tokenlər (Keys & Tokens)</span>
+                        <span><span data-i18n="keys.heading">Açarlar və Tokenlər (Keys & Tokens)</span></span>
                     </h2>
-                    <p>Sisteminizin SSH açarları, tokenləri və təhlükəsizlik bağlantıları</p>
+                    <p><span data-i18n="keys.subtitle">Sisteminizin SSH açarları, tokenləri və təhlükəsizlik bağlantıları</span></p>
                 </header>
 
                 <!-- Modularized Container dynamically loaded from keys_tokens.html -->
@@ -181,24 +181,24 @@
                     <svg width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24"><circle cx="8" cy="15" r="4"/><path d="M12 11.586l8-8"/><path d="M20 3l1 1-1 1"/><path d="M17 6l1 1"/></svg>
                 </div>
                 <div>
-                    <h3>Yeni SSH Açarı Əlavə Et</h3>
+                    <h3><span data-i18n="keys.addSsh">Yeni SSH Açarı Əlavə Et</span></h3>
                     <p>Qlobal SSH Private Key</p>
                 </div>
             </div>
             <div style="display:flex;align-items:center;gap:4px;">
-                <button type="button" class="kt-close-btn" onclick="minimizeWindow('kt-ssh-overlay')" title="Kiçilt" style="font-size:1.1rem;line-height:1;padding:0.2rem 0.45rem;">—</button>
-                <button type="button" class="kt-close-btn" onclick="ktHideOverlay('kt-ssh-overlay')" title="Bağla">
+                <button type="button" class="kt-close-btn" onclick="minimizeWindow('kt-ssh-overlay')" title="Kiçilt" data-i18n-title="keys.minimize" data-i18n-aria-label="keys.minimize" style="font-size:1.1rem;line-height:1;padding:0.2rem 0.45rem;">—</button>
+                <button type="button" class="kt-close-btn" onclick="ktHideOverlay('kt-ssh-overlay')" title="Bağla" data-i18n-title="common.close" data-i18n-aria-label="common.close">
                     <svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
                 </button>
             </div>
         </div>
         <form onsubmit="ktHandleCreateSshKey(event)">
             <div class="kt-field">
-                <label>Açar Adı <span style="color:#ef4444;">*</span></label>
+                <label><span data-i18n="keys.name">Açar Adı</span> <span style="color:#ef4444;">*</span></label>
                 <input type="text" id="kt-key-name" required placeholder="Məs: Oracle-Always-Free-Key">
             </div>
             <div class="kt-field">
-                <label>Təsvir (İxtiyari)</label>
+                <label><span data-i18n="keys.description">Təsvir (İxtiyari)</span></label>
                 <input type="text" id="kt-key-desc" placeholder="Açar haqqında qısa məlumat">
             </div>
             <div class="kt-field">
@@ -206,10 +206,10 @@
                 <textarea id="kt-key-private" required rows="6" placeholder="-----BEGIN OPENSSH PRIVATE KEY-----&#10;...&#10;-----END OPENSSH PRIVATE KEY-----"></textarea>
             </div>
             <div class="kt-overlay-actions">
-                <button type="button" class="kt-btn-cancel" onclick="ktHideOverlay('kt-ssh-overlay')">Ləğv Et</button>
+                <button type="button" class="kt-btn-cancel" onclick="ktHideOverlay('kt-ssh-overlay')"><span data-i18n="confirm.cancelBtn">Ləğv Et</span></button>
                 <button type="submit" class="kt-btn-save">
                     <svg width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24"><path d="M19 21H5a2 2 0 01-2-2V5a2 2 0 012-2h11l5 5v11a2 2 0 01-2 2z"/><polyline points="17 21 17 13 7 13"/><polyline points="7 3 7 8 15 8"/></svg>
-                    Açarı Yadda Saxla
+                    <span data-i18n="keys.save">Açarı Yadda Saxla</span>
                 </button>
             </div>
         </form>
@@ -227,20 +227,20 @@
                     <svg width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24"><circle cx="8" cy="15" r="4"/><path d="M12 11.586l8-8"/><path d="M20 3l1 1-1 1"/><path d="M17 6l1 1"/></svg>
                 </div>
                 <div>
-                    <h3>RSA 4096-bit Açar Cütü Hazırdır</h3>
-                    <p>Private key gizli, Public key serverlərə əlavə edilməli</p>
+                    <h3><span data-i18n="keys.rsaReady">RSA 4096-bit Açar Cütü Hazırdır</span></h3>
+                    <p><span data-i18n="keys.rsaHint">Private key gizli, Public key serverlərə əlavə edilməli</span></p>
                 </div>
             </div>
             <div style="display:flex;align-items:center;gap:4px;">
-                <button type="button" class="kt-close-btn" onclick="minimizeWindow('kt-rsa-overlay')" title="Kiçilt" style="font-size:1.1rem;line-height:1;padding:0.2rem 0.45rem;">—</button>
-                <button type="button" class="kt-close-btn" onclick="ktHideOverlay('kt-rsa-overlay')" title="Bağla">
+                <button type="button" class="kt-close-btn" onclick="minimizeWindow('kt-rsa-overlay')" title="Kiçilt" data-i18n-title="keys.minimize" data-i18n-aria-label="keys.minimize" style="font-size:1.1rem;line-height:1;padding:0.2rem 0.45rem;">—</button>
+                <button type="button" class="kt-close-btn" onclick="ktHideOverlay('kt-rsa-overlay')" title="Bağla" data-i18n-title="common.close" data-i18n-aria-label="common.close">
                     <svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
                 </button>
             </div>
         </div>
 
         <div class="kt-field">
-            <label>Açar Adı <span style="color:#ef4444;">*</span></label>
+            <label><span data-i18n="keys.name">Açar Adı</span> <span style="color:#ef4444;">*</span></label>
             <input type="text" id="rsa-key-name" placeholder="Məs: My-Server-RSA-Key">
         </div>
 
@@ -257,7 +257,7 @@
 
         <div class="kt-field">
             <div class="kt-field-row">
-                <label>Private Key <span style="color:#f59e0b;font-size:0.62rem;font-weight:500;text-transform:none;">— Heç kimlə paylaşmayın</span></label>
+                <label>Private Key <span style="color:#f59e0b;font-size:0.62rem;font-weight:500;text-transform:none;"><span data-i18n="keys.secret">— Heç kimlə paylaşmayın</span></span></label>
                 <button class="kt-copy-btn" onclick="ktCopyField('rsa-priv-display','Private Key')">
                     <svg width="10" height="10" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"/></svg>
                     Kopyala
@@ -268,14 +268,14 @@
 
         <div class="kt-warn-box">
             <svg width="13" height="13" fill="none" stroke="#f59e0b" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24" style="flex-shrink:0;margin-top:1px;"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
-            <span>Bu açar yalnız bir dəfə göstərilir. İndi kopyalayıb təhlükəsiz bir yerdə saxlayın.</span>
+            <span><span data-i18n="keys.once">Bu açar yalnız bir dəfə göstərilir. İndi kopyalayıb təhlükəsiz bir yerdə saxlayın.</span></span>
         </div>
 
         <div class="kt-overlay-actions">
-            <button class="kt-btn-cancel" onclick="ktHideOverlay('kt-rsa-overlay')">Ləğv Et</button>
+            <button class="kt-btn-cancel" onclick="ktHideOverlay('kt-rsa-overlay')"><span data-i18n="confirm.cancelBtn">Ləğv Et</span></button>
             <button class="kt-btn-save" onclick="saveRsaGeneratedKey()">
                 <svg width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24"><path d="M19 21H5a2 2 0 01-2-2V5a2 2 0 012-2h11l5 5v11a2 2 0 01-2 2z"/><polyline points="17 21 17 13 7 13"/><polyline points="7 3 7 8 15 8"/></svg>
-                Açarı Yadda Saxla
+                <span data-i18n="keys.save">Açarı Yadda Saxla</span>
             </button>
         </div>
     </div>
@@ -292,13 +292,13 @@
                     <svg width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24"><path d="M11 4H4a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 113 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
                 </div>
                 <div>
-                    <h3>SSH Açarını Redaktə Et</h3>
+                    <h3><span data-i18n="keys.edit">SSH Açarını Redaktə Et</span></h3>
                     <p>Qlobal SSH açarı məlumatları</p>
                 </div>
             </div>
             <div style="display:flex;align-items:center;gap:4px;">
-                <button type="button" class="kt-close-btn" onclick="minimizeWindow('kt-edit-ssh-overlay')" title="Kiçilt" style="font-size:1.1rem;line-height:1;padding:0.2rem 0.45rem;">—</button>
-                <button type="button" class="kt-close-btn" onclick="ktHideOverlay('kt-edit-ssh-overlay')" title="Bağla">
+                <button type="button" class="kt-close-btn" onclick="minimizeWindow('kt-edit-ssh-overlay')" title="Kiçilt" data-i18n-title="keys.minimize" data-i18n-aria-label="keys.minimize" style="font-size:1.1rem;line-height:1;padding:0.2rem 0.45rem;">—</button>
+                <button type="button" class="kt-close-btn" onclick="ktHideOverlay('kt-edit-ssh-overlay')" title="Bağla" data-i18n-title="common.close" data-i18n-aria-label="common.close">
                     <svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
                 </button>
             </div>
@@ -306,18 +306,18 @@
         <form onsubmit="ktHandleUpdateSshKey(event)">
             <input type="hidden" id="kt-edit-key-id">
             <div class="kt-field">
-                <label>Açar Adı <span style="color:#ef4444;">*</span></label>
+                <label><span data-i18n="keys.name">Açar Adı</span> <span style="color:#ef4444;">*</span></label>
                 <input type="text" id="kt-edit-key-name" required placeholder="Məs: Oracle-Always-Free-Key">
             </div>
             <div class="kt-field">
-                <label>Təsvir (İxtiyari)</label>
+                <label><span data-i18n="keys.description">Təsvir (İxtiyari)</span></label>
                 <input type="text" id="kt-edit-key-desc" placeholder="Açar haqqında qısa məlumat">
             </div>
             <div class="kt-overlay-actions">
-                <button type="button" class="kt-btn-cancel" onclick="ktHideOverlay('kt-edit-ssh-overlay')">Ləğv Et</button>
+                <button type="button" class="kt-btn-cancel" onclick="ktHideOverlay('kt-edit-ssh-overlay')"><span data-i18n="confirm.cancelBtn">Ləğv Et</span></button>
                 <button type="submit" class="kt-btn-save">
                     <svg width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24"><path d="M19 21H5a2 2 0 01-2-2V5a2 2 0 012-2h11l5 5v11a2 2 0 01-2 2z"/><polyline points="17 21 17 13 7 13"/><polyline points="7 3 7 8 15 8"/></svg>
-                    Dəyişiklikləri Saxla
+                    <span data-i18n="keys.saveChanges">Dəyişiklikləri Saxla</span>
                 </button>
             </div>
         </form>
@@ -340,7 +340,7 @@
             </button>
             <button onclick="switchCoolifySubTab('system-key')" id="subtab-btn-system-key" style="padding:0.36rem 0.85rem;border-radius:6px;border:none;font-size:0.77rem;font-weight:600;cursor:pointer;display:flex;align-items:center;gap:0.32rem;background:transparent;color:var(--text-secondary);transition:all 0.2s;">
                 <svg width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
-                Sistem Açarı (Lokal)
+                <span data-i18n="keys.system">Sistem Açarı (Lokal)</span>
                 <span id="subtab-badge-system-key" style="padding:1px 6px;font-size:0.64rem;background:rgba(46,204,113,0.12);color:#2ecc71;border-radius:20px;font-weight:700;">Aktiv</span>
             </button>
             <button onclick="switchCoolifySubTab('api')" id="subtab-btn-api" style="padding:0.36rem 0.85rem;border-radius:6px;border:none;font-size:0.77rem;font-weight:600;cursor:pointer;display:flex;align-items:center;gap:0.32rem;background:transparent;color:var(--text-secondary);transition:all 0.2s;">
@@ -379,13 +379,13 @@
                        data-form-type="other" 
                        placeholder="Axtar..." 
                        style="font-size:0.77rem;padding:0.38rem 1.8rem 0.38rem 1.9rem;border-radius:8px;width:190px;background:rgba(0,0,0,0.3);border:1px solid rgba(255,255,255,0.07);color:#f1f5f9;outline:none;cursor:text;">
-                <button type="button" id="coolify-search-clear-btn" onclick="clearCoolifyKeysSearch()" style="display:none;position:absolute;right:6px;background:transparent;border:none;color:#94a3b8;cursor:pointer;font-size:0.8rem;padding:2px;" title="Axtarışı təmizlə">✕</button>
+                <button type="button" id="coolify-search-clear-btn" onclick="clearCoolifyKeysSearch()" style="display:none;position:absolute;right:6px;background:transparent;border:none;color:#94a3b8;cursor:pointer;font-size:0.8rem;padding:2px;" title="Axtarışı təmizlə" data-i18n-title="keys.clearSearch" data-i18n-aria-label="keys.clearSearch">✕</button>
             </div>
             <!-- Dropdown Add Menu -->
             <div style="position:relative;display:inline-block;" id="keys-add-wrapper">
                 <button type="button" onclick="ktToggleAddMenu(event)" style="padding:0.4rem 0.85rem;font-size:0.77rem;font-weight:600;border:none;border-radius:8px;background:linear-gradient(135deg,#6366f1,#00d2ff);color:#fff;cursor:pointer;display:flex;align-items:center;gap:0.35rem;transition:opacity 0.15s;" onmouseover="this.style.opacity='0.88'" onmouseout="this.style.opacity='1'">
                     <svg width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
-                    <span>Əlavə Et</span>
+                    <span><span data-i18n="ui.65">Əlavə Et</span></span>
                     <svg width="10" height="10" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" viewBox="0 0 24 24" style="margin-left:2px;"><polyline points="6 9 12 15 18 9"/></svg>
                 </button>
                 <div id="keys-add-dropdown-menu" style="display:none;position:absolute;right:0;top:calc(100% + 6px);width:260px;background:#182234;border:1px solid rgba(255,255,255,0.12);border-radius:10px;box-shadow:0 12px 35px rgba(0,0,0,0.65);z-index:9999;padding:6px;backdrop-filter:blur(10px);">
@@ -395,7 +395,7 @@
                             <svg width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><circle cx="8" cy="15" r="4"/><path d="M12 11.586l8-8"/><path d="M20 3l1 1-1 1"/><path d="M17 6l1 1"/></svg>
                         </div>
                         <div>
-                            <div style="font-size:0.82rem;font-weight:600;color:#f1f5f9;">Mövcud SSH Açarı</div>
+                            <div style="font-size:0.82rem;font-weight:600;color:#f1f5f9;"><span data-i18n="keys.existing">Mövcud SSH Açarı</span></div>
                             <div style="font-size:0.68rem;color:#94a3b8;">Öz SSH Private Key-inizi daxil edin</div>
                         </div>
                     </div>
@@ -405,7 +405,7 @@
                             <svg width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0114.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0020.49 15"/></svg>
                         </div>
                         <div>
-                            <div style="font-size:0.82rem;font-weight:600;color:#f1f5f9;">Yeni RSA Açar Yarat</div>
+                            <div style="font-size:0.82rem;font-weight:600;color:#f1f5f9;"><span data-i18n="keys.generate">Yeni RSA Açar Yarat</span></div>
                             <div style="font-size:0.68rem;color:#94a3b8;">Avtomatik 4096-bit RSA cüt açar</div>
                         </div>
                     </div>
@@ -465,7 +465,7 @@
                     <span class="kt-key-span" id="coolify-local-key-mask" style="flex:1;font-family:monospace;font-size:0.74rem;padding:0.6rem 3.5rem 0.6rem 0.8rem;border-radius:7px;border:1px solid rgba(255,255,255,0.07);background:rgba(0,0,0,0.4);color:#86efac;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
                         Yüklənir...
                     </span>
-                    <button onclick="event.stopPropagation();ktToggleKey(this)" data-masked="true" style="position:absolute;right:10px;background:transparent;border:none;color:var(--accent-color);cursor:pointer;font-size:0.74rem;font-weight:600;">Tam Göstər</button>
+                    <button onclick="event.stopPropagation();ktToggleKey(this)" data-masked="true" style="position:absolute;right:10px;background:transparent;border:none;color:var(--accent-color);cursor:pointer;font-size:0.74rem;font-weight:600;"><span data-i18n="keys.reveal">Tam Göstər</span></button>
                 </div>
                 <input type="hidden" id="local-ssh-public-key-value" value="">
 
@@ -473,7 +473,7 @@
                     <span style="font-size:0.72rem;color:#64748b;">Server terminalında: <code>echo "..." &gt;&gt; ~/.ssh/authorized_keys</code></span>
                     <button onclick="event.stopPropagation();ktCopyField('local-ssh-public-key-value','MasterDeploy Sistem Public Açarı')" style="padding:0.45rem 1.1rem;font-size:0.78rem;font-weight:600;border-radius:6px;border:1px solid rgba(46,204,113,0.3);background:rgba(46,204,113,0.12);color:#86efac;cursor:pointer;display:flex;align-items:center;gap:0.4rem;transition:background 0.15s;" onmouseover="this.style.background='rgba(46,204,113,0.22)'" onmouseout="this.style.background='rgba(46,204,113,0.12)'">
                         <svg width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"/></svg>
-                        📋 Açarı Kopyala
+                        <span data-i18n="keys.copy">📋 Açarı Kopyala</span>
                     </button>
                 </div>
             </div>
@@ -493,7 +493,7 @@
                             <h4 style="margin:0;font-weight:600;font-size:0.88rem;color:#f1f5f9;">GitHub Personal Access Token (PAT)</h4>
                             <span id="coolify-github-token-status-badge" style="font-size:0.64rem;padding:2px 7px;border-radius:4px;background:rgba(255,255,255,0.07);color:var(--text-secondary);font-weight:600;">Yoxlanılır...</span>
                         </div>
-                        <p style="margin:0.16rem 0 0 0;font-size:0.74rem;color:var(--text-secondary);">Özəl repozitoriyalara giriş üçün GitHub PAT tokeni.</p>
+                        <p style="margin:0.16rem 0 0 0;font-size:0.74rem;color:var(--text-secondary);"><span data-i18n="keys.patHint">Özəl repozitoriyalara giriş üçün GitHub PAT tokeni.</span></p>
                     </div>
                 </div>
                 <div class="chevron-icon" style="transition:transform 0.2s;color:var(--text-secondary);"><svg width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg></div>
@@ -512,11 +512,12 @@
                                 </button>
                             </div>
                         </form>
-                        <button onclick="savePaneGithubToken()" style="padding:0.46rem 0.9rem;font-size:0.82rem;font-weight:700;border:none;border-radius:6px;background:linear-gradient(135deg,#7c3aed,#00d2ff);color:#fff;cursor:pointer;white-space:nowrap;">Saxla</button>
+                        <button onclick="savePaneGithubToken()" style="padding:0.46rem 0.9rem;font-size:0.82rem;font-weight:700;border:none;border-radius:6px;background:linear-gradient(135deg,#7c3aed,#00d2ff);color:#fff;cursor:pointer;white-space:nowrap;"><span data-i18n="ui.20">Saxla</span></button>
+                        <button id="pane-gh-delete-btn" onclick="deletePaneGithubToken()" style="display:none;padding:0.46rem 0.75rem;font-size:0.82rem;font-weight:700;border:1px solid rgba(255,85,85,0.4);border-radius:6px;background:rgba(255,85,85,0.12);color:#ff6b6b;cursor:pointer;white-space:nowrap;"><span data-i18n="ui.59">Sil</span></button>
                     </div>
                 </div>
                 <div style="background:rgba(255,255,255,0.02);padding:0.5rem 0.75rem;border-radius:6px;border:1px solid rgba(255,255,255,0.05);display:flex;align-items:center;justify-content:space-between;">
-                    <span style="font-size:0.74rem;color:var(--text-secondary);">Bağlantı Statusu</span>
+                    <span style="font-size:0.74rem;color:var(--text-secondary);"><span data-i18n="keys.connectionStatus">Bağlantı Statusu</span></span>
                     <strong id="pane-gh-status" style="color:#94a3b8;font-size:0.74rem;">Yoxlanılır...</strong>
                 </div>
             </div>
@@ -526,7 +527,7 @@
     <!-- CLOUD TAB -->
     <div id="coolify-content-cloud" style="display:none;flex-direction:column;gap:0.65rem;width:100%;">
         <div style="padding:2.5rem;text-align:center;color:#475569;font-size:0.82rem;border:1px dashed rgba(255,255,255,0.07);border-radius:10px;">
-            Hələ heç bir bulud xidməti əlavə edilməyib.
+            <span data-i18n="keys.emptyCloud">Hələ heç bir bulud xidməti əlavə edilməyib.</span>
         </div>
     </div>
 </div>

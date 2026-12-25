@@ -6,6 +6,7 @@ temp_*
 **/temp_*
 .env
 *.db
+.masterdeploy-dev/
 *.db.backup
 *.db-shm
 *.db-wal

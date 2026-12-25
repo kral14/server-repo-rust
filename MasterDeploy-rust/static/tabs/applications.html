@@ -3,9 +3,9 @@
                     <div>
                         <h2 style="display: flex; align-items: center; gap: 8px;">
                             <i data-lucide="rocket" style="width: 24px; height: 24px; color: #f43f5e;"></i>
-                            <span>Layihələr (Applications)</span>
+                            <span data-i18n="apps.title">Layihələr (Applications)</span>
                         </h2>
-                        <p>Git-dən qoşulmuş tətbiqləriniz və API-ləriniz</p>
+                        <p data-i18n="apps.subtitle">Git-dən qoşulmuş tətbiqləriniz və API-ləriniz</p>
                     </div>
                     <div id="server-stats-banner"
                         style="display: none; background: rgba(0, 210, 255, 0.1); border: 1px solid rgba(0, 210, 255, 0.2); padding: 0.6rem 1rem; border-radius: 8px; flex-grow: 1; margin: 0 1rem; align-items: center; justify-content: space-around;">
@@ -16,12 +16,12 @@
                     </div>
                     <button class="btn btn-primary" onclick="showCreateServiceTab()" style="display: inline-flex; align-items: center; gap: 6px;">
                         <i data-lucide="plus" style="width: 16px; height: 16px;"></i>
-                        <span>Yeni Layihə</span>
+                        <span data-i18n="apps.addBtn">Yeni Layihə</span>
                     </button>
                 </header>
 
                 <div id="apps-list" class="items-list">
                     <!-- Applications will be listed here -->
-                    <div class="no-data">Hələ heç bir layihə əlavə edilməyib.</div>
+                    <div class="no-data" data-i18n="apps.empty">Hələ heç bir layihə əlavə edilməyib.</div>
                 </div>
             </section>

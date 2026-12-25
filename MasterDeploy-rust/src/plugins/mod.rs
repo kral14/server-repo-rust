@@ -1,5 +1,5 @@
-pub mod cloudflare;
 pub mod postgres;
+pub mod wireguard;
 
 use axum::{
     routing::{get, post},
@@ -22,13 +22,12 @@ pub struct PluginInfo {
 
 pub fn router() -> Router<AppState> {
     Router::new()
+        .merge(wireguard::router())
         .route("/api/plugins", get(list_plugins))
         .route("/api/plugins/:id/servers", get(get_plugin_servers))
         .route("/api/plugins/:id/install", post(install_plugin))
         .route("/api/plugins/:id/uninstall", post(uninstall_plugin))
         .nest("/api/plugins/postgres", postgres::postgres_router())
-        .route("/proxy/:app_name/*path", axum::routing::any(cloudflare::proxy_handler))
-        .route("/proxy/:app_name", axum::routing::any(cloudflare::proxy_handler))
 }
 
 // Hansı serverlərdə bu pluginin quraşdırıldığını qaytarır
@@ -77,21 +76,7 @@ async fn list_plugins(State(state): State<AppState>) -> Result<Json<Vec<PluginIn
         .unwrap_or_default();
 
     let mut list = Vec::new();
-    let has_cloudflare = plugins_in_db.iter().any(|p| p.0 == "cloudflare");
     let has_postgres = plugins_in_db.iter().any(|p| p.0 == "postgres");
-
-    if !has_cloudflare {
-        let _ = sqlx::query("INSERT INTO plugins (id, name, description, installed, version) VALUES ('cloudflare', 'Cloudflare Tunnel', 'Multi-Node Müstəqil Tünel İnteqrasiyası', 0, '2.0.0')")
-            .execute(&state.db)
-            .await;
-        list.push(PluginInfo {
-            id: "cloudflare".to_string(),
-            name: "Cloudflare Tunnel".to_string(),
-            description: "Multi-Node Müstəqil Tünel İnteqrasiyası".to_string(),
-            installed: false,
-            version: "2.0.0".to_string(),
-        });
-    }
 
     if !has_postgres {
         let _ = sqlx::query("INSERT INTO plugins (id, name, description, installed, version) VALUES ('postgres', 'PostgreSQL Database Engine', 'Multi-tenant layihələr üçün avtomatik baza və təhlükəsizlik generatoru', 0, '16-alpine')")
@@ -106,7 +91,7 @@ async fn list_plugins(State(state): State<AppState>) -> Result<Json<Vec<PluginIn
         });
     }
 
-    for p in plugins_in_db {
+    for p in plugins_in_db.into_iter().filter(|p| p.0 != "cloudflare") {
         list.push(PluginInfo {
             id: p.0,
             name: p.1,
@@ -124,6 +109,14 @@ async fn install_plugin(
     AxumPath(id): AxumPath<String>,
     payload: Option<Json<crate::models::InstallServerPluginInput>>,
 ) -> Result<Json<bool>, (StatusCode, String)> {
+    if id == "mastergateway" {
+        if payload.is_some() {
+            return Err((StatusCode::BAD_REQUEST, "Yalnız yerli quraşdırma mümkündür".into()));
+        }
+        return crate::gateway::set_enabled(&state.db, true)
+            .await.map(|_| Json(true)).map_err(|(code,msg)| (code,msg.into()));
+    }
+    if id != "postgres" { return Err((StatusCode::NOT_FOUND, "Unknown plugin".into())); }
     // 1. Qlobal statusu yeniləyirik
     let _ = sqlx::query("UPDATE plugins SET installed = 1 WHERE id = ?")
         .bind(&id)
@@ -153,23 +146,6 @@ async fn install_plugin(
                 .execute(&state.db)
                 .await;
 
-                if id == "cloudflare" {
-                    let t_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM tunnels WHERE server_id = ?")
-                        .bind(&s_id)
-                        .fetch_one(&state.db)
-                        .await
-                        .unwrap_or(0);
-                    if t_count == 0 {
-                        let t_id = uuid::Uuid::new_v4().to_string();
-                        let _ = sqlx::query(
-                            "INSERT INTO tunnels (id, server_id, name, tunnel_type, status) VALUES (?, ?, 'Tunel-A (Shared)', 'shared', 'active')"
-                        )
-                        .bind(&t_id)
-                        .bind(&s_id)
-                        .execute(&state.db)
-                        .await;
-                    }
-                }
             }
             println!("[PLUGIN] Modul '{}' BÜTÜN serverlərdə aktiv edildi.", id);
         } else if let Some(server_id) = input.server_id {
@@ -187,23 +163,6 @@ async fn install_plugin(
             .execute(&state.db)
             .await;
 
-            if id == "cloudflare" {
-                let t_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM tunnels WHERE server_id = ?")
-                    .bind(&server_id)
-                    .fetch_one(&state.db)
-                    .await
-                    .unwrap_or(0);
-                if t_count == 0 {
-                    let t_id = uuid::Uuid::new_v4().to_string();
-                    let _ = sqlx::query(
-                        "INSERT INTO tunnels (id, server_id, name, tunnel_type, status) VALUES (?, ?, 'Tunel-A (Shared)', 'shared', 'active')"
-                    )
-                    .bind(&t_id)
-                    .bind(&server_id)
-                    .execute(&state.db)
-                    .await;
-                }
-            }
             println!("[PLUGIN] Modul '{}' server '{}' üçün aktiv edildi.", id, server_id);
         }
     }
@@ -216,6 +175,13 @@ async fn uninstall_plugin(
     AxumPath(id): AxumPath<String>,
     payload: Option<Json<crate::models::InstallServerPluginInput>>,
 ) -> Result<Json<bool>, (StatusCode, String)> {
+    if id == "mastergateway" {
+        if payload.is_some() {
+            return Err((StatusCode::BAD_REQUEST, "Yalnız yerli quraşdırma mümkündür".into()));
+        }
+        return crate::gateway::set_enabled(&state.db, false)
+            .await.map(|_| Json(true)).map_err(|(code,msg)| (code,msg.into()));
+    }
     if let Some(Json(input)) = payload {
         if let Some(server_id) = input.server_id {
             // Yalnız həmin serverdən silirik

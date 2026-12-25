@@ -5,19 +5,19 @@
                 <input type="hidden" id="edit-srv-id">
                 <div class="modal-body">
                     <div class="form-group">
-                        <label>Server Adı</label>
+                        <label><span data-i18n="ui.15">Server Adı</span></label>
                         <input type="text" id="edit-srv-name" placeholder="Məs: Oracle Always Free">
                     </div>
                     <div class="form-group">
-                        <label>IP Ünvanı (Public IP)</label>
+                        <label><span data-i18n="ui.16">IP Ünvanı (Public IP)</span></label>
                         <input type="text" id="edit-srv-ip" placeholder="Məs: 79.72.95.173">
                     </div>
                     <div class="form-group">
-                        <label>SSH İstifadəçi Adı</label>
+                        <label><span data-i18n="ui.17">SSH İstifadəçi Adı</span></label>
                         <input type="text" id="edit-srv-user" placeholder="Məs: ubuntu">
                     </div>
                     <div class="form-group">
-                        <label>Qlobal SSH Açarını Seçin</label>
+                        <label><span data-i18n="ui.18">Qlobal SSH Açarını Seçin</span></label>
                         <select id="edit-srv-key-id" onchange="handleServerKeySelect('edit-srv-key-id', 'edit-srv-key-wrapper')">
                             <!-- SSH keys list loaded dynamically -->
                         </select>
@@ -28,9 +28,8 @@
                     </div>
                 </div>
                 <div class="modal-actions">
-                    <button type="button" class="btn btn-secondary" onclick="closeModal('server-edit-modal')">Ləğv
-                        Et</button>
-                    <button type="submit" class="btn btn-primary">Yadda Saxla</button>
+                    <button type="button" class="btn btn-secondary" onclick="closeModal('server-edit-modal')"><span data-i18n="ui.13">Ləğv Et</span></button>
+                    <button type="submit" class="btn btn-primary"><span data-i18n="ui.20">Yadda Saxla</span></button>
                 </div>
             </form>
         </div>

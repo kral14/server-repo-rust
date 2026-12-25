@@ -3,9 +3,9 @@
                     <div>
                         <h2 style="display: flex; align-items: center; gap: 8px;">
                             <i data-lucide="server" style="width: 24px; height: 24px; color: #818cf8;"></i>
-                            <span>Serverlər (Servers)</span>
+                            <span data-i18n="servers.title">Serverlər (Servers)</span>
                         </h2>
-                        <p>Layihələrin yayına çıxarılacağı uzaqdakı serverlər</p>
+                        <p data-i18n="servers.subtitle">Layihələrin yayına çıxarılacağı uzaqdakı serverlər</p>
                     </div>
 
                     <!-- Complete Unified Global Toolbar Container -->
@@ -24,13 +24,13 @@
 
                         <button class="btn btn-primary" onclick="showModal('server-modal')" style="padding: 0.45rem 0.9rem; font-size: 0.82rem; background: linear-gradient(135deg, #7c3aed, #00d2ff); border: none; border-radius: 6px; font-weight: 600; display: inline-flex; align-items: center; gap: 0.4rem;">
                             <i data-lucide="plus" style="width: 15px; height: 15px;"></i>
-                            <span>Yeni Server</span>
+                            <span data-i18n="servers.addBtn">Yeni Server</span>
                         </button>
                     </div>
                 </header>
 
                 <div id="servers-list" class="items-list">
                     <!-- Servers will be listed here -->
-                    <div class="no-data">Hələ heç bir server əlavə edilməyib.</div>
+                    <div class="no-data" data-i18n="servers.empty">Hələ heç bir server əlavə edilməyib.</div>
                 </div>
             </section>

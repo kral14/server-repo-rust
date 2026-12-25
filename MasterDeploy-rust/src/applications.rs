@@ -9,7 +9,7 @@ use sqlx::SqlitePool;
 use crate::models::{Application, CreateApplicationInput, UpdateApplicationInput, QuickAutoDeployInput, Server};
 use crate::utils::add_activity_log_pro;
 use crate::AppState;
-use crate::deploy::trigger_deployment_impl;
+use crate::deploy::trigger_deployment_with_queue;
 
 pub fn applications_router() -> Router<AppState> {
     Router::new()
@@ -17,64 +17,104 @@ pub fn applications_router() -> Router<AppState> {
         .route("/autodeploy-list", get(list_autodeploy_applications))
         .route("/check-all-deploy", post(check_all_applications_deploy))
         .route("/:app_id", get(get_application).put(update_application).delete(delete_application))
+        .route("/:app_id/refresh-status", post(refresh_application_status))
         .route("/:app_id/quick-autodeploy", post(quick_update_autodeploy))
         .route("/:app_id/stop", post(stop_application))
         .route("/:app_id/restart", post(restart_application))
         .route("/:app_id/check-deploy", post(check_application_deploy))
 }
 
-pub async fn list_applications(State(state): State<AppState>) -> Result<Json<Vec<Application>>, (StatusCode, String)> {
-    let apps = match sqlx::query_as::<_, Application>(
-        "SELECT id, name, repo_url, branch, port, server_id, status, env_vars, build_pack_type, \
-         build_command, run_command, dockerfile_path, entrypoint, command, target, work_dir, \
-         privileged, memory_limit, cpu_limit, \
-         CAST(created_at AS TEXT) as created_at, CAST(updated_at AS TEXT) as updated_at, \
-         last_commit_hash, tunnel_id, cloudflare_url, backup_cloudflare_url, backup_tunnel_id, cf_worker_url, deploy_type, registry_image, \
-         auto_deploy_enabled, auto_deploy_interval, auto_deploy_timeout, \
-         CAST(last_auto_deploy_check AS TEXT) as last_auto_deploy_check \
-         FROM applications \
-         WHERE name NOT LIKE 'cf-tunnel-%' AND name NOT LIKE 'masterdeploy-%' AND TRIM(name) != '' \
-         ORDER BY created_at DESC"
-    )
-    .fetch_all(&state.db)
-    .await {
-        Ok(apps) => apps,
-        Err(e) => {
-            eprintln!("[ERROR] Failed to fetch applications from DB: {}", e);
-            Vec::new()
+pub async fn fetch_applications_where(db: &SqlitePool, where_order_sql: &str) -> Result<Vec<Application>, sqlx::Error> {
+    let query = format!(
+        "SELECT {} FROM applications {}",
+        crate::models::APPLICATION_SELECT_COLUMNS,
+        where_order_sql
+    );
+    match sqlx::query_as::<_, Application>(&query).fetch_all(db).await {
+        Ok(list) => Ok(list),
+        Err(e) if e.to_string().contains("no such column: runtime_") => {
+            let legacy_query = format!(
+                "SELECT {} FROM applications {}",
+                crate::models::APPLICATION_SELECT_COLUMNS_BASE,
+                where_order_sql
+            );
+            sqlx::query_as::<_, Application>(&legacy_query).fetch_all(db).await
         }
-    };
+        Err(e) => Err(e),
+    }
+}
+
+pub async fn fetch_application_by_id(db: &SqlitePool, app_id: &str) -> Result<Option<Application>, sqlx::Error> {
+    let query = format!(
+        "SELECT {} FROM applications WHERE id = ?",
+        crate::models::APPLICATION_SELECT_COLUMNS
+    );
+    match sqlx::query_as::<_, Application>(&query)
+        .bind(app_id)
+        .fetch_optional(db)
+        .await
+    {
+        Ok(app) => Ok(app),
+        Err(e) if e.to_string().contains("no such column: runtime_") => {
+            let legacy_query = format!(
+                "SELECT {} FROM applications WHERE id = ?",
+                crate::models::APPLICATION_SELECT_COLUMNS_BASE
+            );
+            sqlx::query_as::<_, Application>(&legacy_query)
+                .bind(app_id)
+                .fetch_optional(db)
+                .await
+        }
+        Err(e) => Err(e),
+    }
+}
+
+pub async fn list_applications(State(state): State<AppState>) -> Result<Json<Vec<Application>>, (StatusCode, String)> {
+    let apps = fetch_applications_where(
+        &state.db,
+        "WHERE name NOT LIKE 'cf-tunnel-%' AND name NOT LIKE 'masterdeploy-%' AND TRIM(name) != '' ORDER BY created_at DESC",
+    )
+    .await
+    .map_err(|e| {
+        eprintln!("[ERROR] Failed to fetch applications from DB: {}", e);
+        (StatusCode::INTERNAL_SERVER_ERROR, e.to_string())
+    })?;
     Ok(Json(apps))
 }
 
 pub async fn list_autodeploy_applications(State(state): State<AppState>) -> Result<Json<Vec<Application>>, (StatusCode, String)> {
-    let apps = match sqlx::query_as::<_, Application>(
-        "SELECT id, name, repo_url, branch, port, server_id, status, env_vars, build_pack_type, \
-         build_command, run_command, dockerfile_path, entrypoint, command, target, work_dir, \
-         privileged, memory_limit, cpu_limit, \
-         CAST(created_at AS TEXT) as created_at, CAST(updated_at AS TEXT) as updated_at, \
-         last_commit_hash, tunnel_id, cloudflare_url, backup_cloudflare_url, backup_tunnel_id, cf_worker_url, deploy_type, registry_image, \
-         auto_deploy_enabled, auto_deploy_interval, auto_deploy_timeout, \
-         CAST(last_auto_deploy_check AS TEXT) as last_auto_deploy_check \
-         FROM applications \
-         WHERE name NOT LIKE 'cf-tunnel-%' AND TRIM(name) != '' \
-         ORDER BY auto_deploy_enabled DESC, created_at DESC"
+    let apps = fetch_applications_where(
+        &state.db,
+        "WHERE name NOT LIKE 'cf-tunnel-%' AND TRIM(name) != '' ORDER BY auto_deploy_enabled DESC, created_at DESC",
     )
-    .fetch_all(&state.db)
-    .await {
-        Ok(apps) => apps,
-        Err(e) => {
-            eprintln!("[ERROR] Failed to fetch autodeploy applications from DB: {}", e);
-            Vec::new()
-        }
-    };
+    .await
+    .map_err(|e| {
+        eprintln!("[ERROR] Failed to fetch autodeploy applications from DB: {}", e);
+        (StatusCode::INTERNAL_SERVER_ERROR, e.to_string())
+    })?;
 
     Ok(Json(apps))
 }
 
 pub async fn create_application(State(state): State<AppState>, Json(input): Json<CreateApplicationInput>) -> Result<(StatusCode, Json<Application>), (StatusCode, String)> {
-    if input.name.trim().is_empty() {
-        return Err((StatusCode::BAD_REQUEST, "Layihə adı (Service Name) boş ola bilməz!".to_string()));
+    if let Err(err) = crate::utils::validate_application_fields(
+        &input.name,
+        &input.repo_url,
+        &input.branch,
+        input.deploy_type.as_deref(),
+        input.registry_image.as_deref(),
+        input.dockerfile_path.as_deref(),
+        input.target.as_deref(),
+        input.work_dir.as_deref(),
+        input.build_command.as_deref(),
+        input.run_command.as_deref(),
+        input.entrypoint.as_deref(),
+        input.command.as_deref(),
+        input.memory_limit.as_deref(),
+        input.cpu_limit,
+        input.env_vars.as_deref(),
+    ) {
+        return Err((StatusCode::BAD_REQUEST, format!("Yolverilməz tətbiq parametri: {}", err)));
     }
     let id = Uuid::new_v4().to_string();
     let bp_type = input.build_pack_type.clone().unwrap_or_else(|| "dockerfile".to_string());
@@ -152,6 +192,18 @@ pub async fn create_application(State(state): State<AppState>, Json(input): Json
         auto_deploy_interval: Some(auto_interval),
         auto_deploy_timeout: Some(auto_timeout),
         last_auto_deploy_check: None,
+        current_deployment_id: None,
+        deploy_generation: Some(0),
+        runtime_status: None,
+        runtime_checked_at: None,
+        runtime_error: None,
+        runtime_latency_ms: None,
+        runtime_freshness: Some("unknown".to_string()),
+        status_checking: Some(false),
+        probe_backoff_until: None,
+        consecutive_probe_failures: Some(0),
+        probe_deferred: Some(false),
+        probe_defer_reason: None,
         created_at: String::new(),
         updated_at: String::new(),
     };
@@ -162,45 +214,29 @@ pub async fn create_application(State(state): State<AppState>, Json(input): Json
 }
 
 pub async fn get_application(State(state): State<AppState>, AxumPath(app_id): AxumPath<String>) -> Result<Json<Application>, (StatusCode, String)> {
-    let mut app = sqlx::query_as::<_, Application>(
-        "SELECT id, name, repo_url, branch, port, server_id, status, env_vars, build_pack_type, \
-         build_command, run_command, dockerfile_path, entrypoint, command, target, work_dir, \
-         privileged, memory_limit, cpu_limit, \
-         CAST(created_at AS TEXT) as created_at, CAST(updated_at AS TEXT) as updated_at, \
-         last_commit_hash, tunnel_id, cloudflare_url, backup_cloudflare_url, backup_tunnel_id, cf_worker_url, deploy_type, registry_image, \
-         auto_deploy_enabled, auto_deploy_interval, auto_deploy_timeout, \
-         CAST(last_auto_deploy_check AS TEXT) as last_auto_deploy_check \
-         FROM applications WHERE id = ?"
-    )
-    .bind(&app_id)
-    .fetch_optional(&state.db)
-    .await
-    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
-    .ok_or((StatusCode::NOT_FOUND, "Application not found".to_string()))?;
+    let mut app = fetch_application_by_id(&state.db, &app_id)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .ok_or((StatusCode::NOT_FOUND, "Application not found".to_string()))?;
 
-    if app.status != "deploying" && app.status != "building" {
-        if let Ok(Some(server)) = sqlx::query_as::<_, Server>("SELECT * FROM servers WHERE id = ?")
-            .bind(&app.server_id)
-            .fetch_optional(&state.db)
-            .await 
-        {
-            let check_cmd = format!("sudo docker inspect -f '{{{{.State.Running}}}}' {} 2>/dev/null || echo 'false'", app.name);
-            if let Ok(out) = run_ssh_command(&server, &check_cmd).await {
-                let is_running = out.trim() == "true";
-                let current_status = if is_running { "running" } else { "stopped" };
-                
-                if app.status != current_status {
-                    let _ = sqlx::query("UPDATE applications SET status = ? WHERE id = ?")
-                        .bind(current_status)
-                        .bind(&app_id)
-                        .execute(&state.db)
-                        .await;
-                    app.status = current_status.to_string();
-                }
-            }
-        }
-    }
+    // Detal sorğusu uzaq SSH gözləməsindən ayrılır: DB məlumatı dərhal qaytarılır,
+    // köhnəlmiş/naməlum runtime vəziyyəti isə arxa planda coalesced + bounded probe ilə yoxlanır.
+    state
+        .status_probe
+        .evaluate_and_maybe_trigger(&state.db, &state.executor, &mut app)
+        .await;
 
+    Ok(Json(app))
+}
+
+pub async fn refresh_application_status(
+    State(state): State<AppState>,
+    AxumPath(app_id): AxumPath<String>,
+) -> Result<Json<Application>, (StatusCode, String)> {
+    let app = state
+        .status_probe
+        .refresh_status_now(&state.db, &state.executor, &app_id)
+        .await?;
     Ok(Json(app))
 }
 
@@ -209,12 +245,31 @@ pub async fn update_application(
     AxumPath(app_id): AxumPath<String>,
     Json(input): Json<UpdateApplicationInput>,
 ) -> Result<Json<bool>, (StatusCode, String)> {
+    if let Err(err) = crate::utils::validate_application_fields(
+        "valid_placeholder",
+        input.repo_url.as_deref().unwrap_or(""),
+        input.branch.as_deref().unwrap_or(""),
+        input.deploy_type.as_deref(),
+        input.registry_image.as_deref(),
+        input.dockerfile_path.as_deref(),
+        input.target.as_deref(),
+        input.work_dir.as_deref(),
+        input.build_command.as_deref(),
+        input.run_command.as_deref(),
+        input.entrypoint.as_deref(),
+        input.command.as_deref(),
+        input.memory_limit.as_deref(),
+        input.cpu_limit,
+        input.env_vars.as_deref(),
+    ) {
+        return Err((StatusCode::BAD_REQUEST, format!("Yolverilməz tətbiq parametri: {}", err)));
+    }
     sqlx::query(
         "UPDATE applications SET 
             repo_url = ?, branch = ?, port = ?, env_vars = ?, build_pack_type = ?, 
             build_command = ?, run_command = ?, dockerfile_path = ?, entrypoint = ?, 
             command = ?, target = ?, work_dir = ?, privileged = ?, memory_limit = ?, cpu_limit = ?,
-            cf_worker_url = ?, deploy_type = ?, registry_image = ?,
+            deploy_type = ?, registry_image = ?,
             auto_deploy_enabled = ?,
             auto_deploy_interval = ?,
             auto_deploy_timeout = ?,
@@ -236,7 +291,6 @@ pub async fn update_application(
     .bind(input.privileged)
     .bind(&input.memory_limit)
     .bind(input.cpu_limit)
-    .bind(&input.cf_worker_url)
     .bind(&input.deploy_type)
     .bind(&input.registry_image)
     .bind(input.auto_deploy_enabled.unwrap_or(0))
@@ -257,19 +311,6 @@ pub async fn quick_update_autodeploy(
     AxumPath(app_id): AxumPath<String>,
     Json(input): Json<QuickAutoDeployInput>,
 ) -> Result<Json<bool>, (StatusCode, String)> {
-    if app_id == "sys-tunnel-watchdog" {
-        if let Some(enabled) = input.auto_deploy_enabled {
-            let _ = sqlx::query("INSERT INTO settings (key, value) VALUES ('bg_tunnel_watchdog_enabled', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
-                .bind(if enabled == 1 { "1" } else { "0" })
-                .execute(&state.db).await;
-        }
-        if let Some(interval) = input.auto_deploy_interval {
-            let _ = sqlx::query("INSERT INTO settings (key, value) VALUES ('bg_tunnel_watchdog_interval', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
-                .bind(interval.to_string())
-                .execute(&state.db).await;
-        }
-        return Ok(Json(true));
-    }
 
     if app_id == "sys-autoclean" {
         if let Some(enabled) = input.auto_deploy_enabled {
@@ -305,29 +346,15 @@ pub async fn check_application_deploy(
     State(state): State<AppState>,
     AxumPath(app_id): AxumPath<String>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
-    if app_id == "sys-tunnel-watchdog" {
-        return crate::system::trigger_tunnel_check_now(State(state)).await;
-    }
 
     if app_id == "sys-autoclean" {
         return crate::system::trigger_clean_now(State(state)).await;
     }
 
-    let app = sqlx::query_as::<_, Application>(
-        "SELECT id, name, repo_url, branch, port, server_id, status, env_vars, build_pack_type, \
-         build_command, run_command, dockerfile_path, entrypoint, command, target, work_dir, \
-         privileged, memory_limit, cpu_limit, \
-         CAST(created_at AS TEXT) as created_at, CAST(updated_at AS TEXT) as updated_at, \
-         last_commit_hash, tunnel_id, cloudflare_url, backup_cloudflare_url, backup_tunnel_id, cf_worker_url, deploy_type, registry_image, \
-         auto_deploy_enabled, auto_deploy_interval, auto_deploy_timeout, \
-         CAST(last_auto_deploy_check AS TEXT) as last_auto_deploy_check \
-         FROM applications WHERE id = ?"
-    )
-    .bind(&app_id)
-    .fetch_optional(&state.db)
-    .await
-    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
-    .ok_or((StatusCode::NOT_FOUND, "Application not found".to_string()))?;
+    let app = fetch_application_by_id(&state.db, &app_id)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .ok_or((StatusCode::NOT_FOUND, "Application not found".to_string()))?;
 
     let _ = sqlx::query("UPDATE applications SET last_auto_deploy_check = CURRENT_TIMESTAMP WHERE id = ?")
         .bind(&app_id)
@@ -345,6 +372,9 @@ pub async fn check_application_deploy(
                 "status": "error",
                 "message": "Registry imic ünvanı boşdur!"
             })));
+        }
+        if let Err(err) = crate::utils::validate_registry_image(&reg_image) {
+            return Err((StatusCode::BAD_REQUEST, format!("Etibarsız registry imic ünvanı: {}", err)));
         }
 
         if !reg_image.contains('/') {
@@ -395,14 +425,15 @@ pub async fn check_application_deploy(
                             })))
                         }
                         Some(ref local_digest) if local_digest != &remote_digest => {
+                            trigger_deployment_with_queue(state.db.clone(), state.executor.clone(), state.deploy_queue.clone(), app.id.clone(), false)
+                                .await
+                                .map_err(|e| e.into_http())?;
                             let _ = sqlx::query("UPDATE applications SET last_commit_hash = ? WHERE id = ?")
                                 .bind(&remote_digest)
                                 .bind(&app.id)
                                 .execute(&state.db)
                                 .await;
                             add_activity_log_pro(&state.db, &format!("'{}' layihəsi üçün yeni registry imici tapıldı ({} -> {}). Avtomatik yenilənmə başladılır...", app.name, local_digest, remote_digest), "success", Some("Auto-Deploy"), Some("manual"), Some(&app.id), None).await;
-
-                            let _ = trigger_deployment_impl(state.db.clone(), app.id.clone(), false).await;
                             Ok(Json(serde_json::json!({
                                 "status": "new_version",
                                 "message": format!("Yeni imic aşkarlandı ({} -> {}). Yenilənmə başladıldı!", local_digest, remote_digest)
@@ -465,56 +496,15 @@ pub async fn check_application_deploy(
         let token_str = gh_token.as_ref().map(|t| t.0.as_str());
         let final_repo_url = crate::utils::format_github_repo_url(&app.repo_url, token_str);
 
-        let mut temp_ssh_key: Option<String> = None;
-        if final_repo_url.starts_with("git@") || final_repo_url.starts_with("ssh://") {
-            let server_row: Option<(String, Option<String>)> = sqlx::query_as("SELECT ssh_key, ssh_key_id FROM servers WHERE id = ?")
-                .bind(&app.server_id)
-                .fetch_optional(&state.db)
-                .await
-                .unwrap_or_default();
-
-            if let Some((s_key, s_key_id)) = server_row {
-                let key_content = if let Some(ref kid) = s_key_id {
-                    let db_key: Option<(String,)> = sqlx::query_as("SELECT private_key FROM ssh_keys WHERE id = ?")
-                        .bind(kid)
-                        .fetch_optional(&state.db)
-                        .await
-                        .unwrap_or_default();
-                    db_key.map(|r| r.0).unwrap_or(s_key)
-                } else {
-                    s_key
-                };
-
-                let key_content = if key_content.contains("BEGIN ") {
-                    key_content
-                } else {
-                    std::fs::read_to_string(key_content.trim()).unwrap_or_default()
-                };
-
-                if !key_content.trim().is_empty() {
-                    let kpath = std::env::temp_dir().join(format!("git_check_{}.key", uuid::Uuid::new_v4())).to_string_lossy().into_owned();
-                    let normalized = key_content.replace("\r\n", "\n").replace('\r', "\n").trim().to_string() + "\n";
-                    if std::fs::write(&kpath, &normalized).is_ok() {
-                        #[cfg(target_os = "windows")]
-                        {
-                            let id_user = std::env::var("USERNAME").unwrap_or_else(|_| "Administrator".to_string());
-                            let _ = std::process::Command::new("icacls").args(&[&kpath, "/inheritance:r"]).output();
-                            let _ = std::process::Command::new("icacls").args(&[&kpath, "/grant:r", &format!("{}:F", id_user)]).output();
-                        }
-                        #[cfg(not(target_os = "windows"))]
-                        {
-                            let _ = std::process::Command::new("chmod").args(&["600", &kpath]).output();
-                        }
-                        temp_ssh_key = Some(kpath);
-                    }
-                }
-            }
-        }
-
+        let mut _git_key_guard: Option<crate::ssh::TempKeyGuard> = None;
         let mut cmd = tokio::process::Command::new("git");
+        cmd.kill_on_drop(true);
         cmd.env("GIT_TERMINAL_PROMPT", "0");
-        if let Some(ref kpath) = temp_ssh_key {
-            cmd.env("GIT_SSH_COMMAND", format!("ssh -i \"{}\" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null", kpath.replace('\\', "/")));
+        if final_repo_url.starts_with("git@") || final_repo_url.starts_with("ssh://") {
+            if let Some((guard, ssh_cmd)) = crate::ssh::prepare_git_ssh_env(&state.db, &app.server_id, "git_check").await {
+                cmd.env("GIT_SSH_COMMAND", ssh_cmd);
+                _git_key_guard = Some(guard);
+            }
         }
         cmd.args(["ls-remote", &final_repo_url, &app.branch])
            .stdout(std::process::Stdio::piped())
@@ -523,9 +513,6 @@ pub async fn check_application_deploy(
         let mut child = match cmd.spawn() {
             Ok(c) => c,
             Err(e) => {
-                if let Some(ref kpath) = temp_ssh_key {
-                    let _ = std::fs::remove_file(kpath);
-                }
                 add_activity_log_pro(&state.db, &format!("'{}' üçün Git əmri başladıla bilmədi: {}", app.name, e), "error", Some("Auto-Deploy"), Some("manual"), Some(&app.id), None).await;
                 return Ok(Json(serde_json::json!({
                     "status": "error",
@@ -569,14 +556,15 @@ pub async fn check_application_deploy(
                                 })))
                             }
                             Some(ref local_sha) if local_sha != &remote_sha => {
+                                trigger_deployment_with_queue(state.db.clone(), state.executor.clone(), state.deploy_queue.clone(), app.id.clone(), false)
+                                    .await
+                                    .map_err(|e| e.into_http())?;
                                 let _ = sqlx::query("UPDATE applications SET last_commit_hash = ? WHERE id = ?")
                                     .bind(&remote_sha)
                                     .bind(&app.id)
                                     .execute(&state.db)
                                     .await;
                                 add_activity_log_pro(&state.db, &format!("'{}' layihəsi üçün yeni commit tapıldı ({} -> {}). Avtomatik yenilənmə başladılır...", app.name, local_sha, remote_sha), "success", Some("Auto-Deploy"), Some("manual"), Some(&app.id), None).await;
-
-                                let _ = trigger_deployment_impl(state.db.clone(), app.id.clone(), false).await;
                                 Ok(Json(serde_json::json!({
                                     "status": "new_version",
                                     "message": format!("Yeni commit aşkarlandı ({} -> {}). Yayım başladıldı!", local_sha, remote_sha)
@@ -598,7 +586,7 @@ pub async fn check_application_deploy(
                         })))
                     }
                 } else {
-                    let err_str = String::from_utf8_lossy(&err_bytes);
+                    let err_str = crate::utils::mask_git_credentials(&String::from_utf8_lossy(&err_bytes));
                     add_activity_log_pro(&state.db, &format!("'{}' üçün git ls-remote uğursuz oldu: {}", app.name, err_str.trim()), "error", Some("Auto-Deploy"), Some("manual"), Some(&app.id), None).await;
                     Ok(Json(serde_json::json!({
                         "status": "error",
@@ -614,7 +602,7 @@ pub async fn check_application_deploy(
                 })))
             }
             Err(_) => {
-                let _ = child.kill().await;
+                crate::executor::terminate_process_tree(&mut child).await;
                 add_activity_log_pro(&state.db, &format!("'{}' üçün Git sorğusu vaxt aşımına uğradı ({}s limit). Proses məcburi dayandırıldı.", app.name, timeout_secs), "error", Some("Auto-Deploy"), Some("manual"), Some(&app.id), None).await;
                 Ok(Json(serde_json::json!({
                     "status": "timeout",
@@ -623,10 +611,6 @@ pub async fn check_application_deploy(
             }
         };
 
-        if let Some(ref kpath) = temp_ssh_key {
-            let _ = std::fs::remove_file(kpath);
-        }
-
         final_res
     }
 }
@@ -634,18 +618,10 @@ pub async fn check_application_deploy(
 pub async fn check_all_applications_deploy(
     State(state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
-    let apps = match sqlx::query_as::<_, Application>(
-        "SELECT id, name, repo_url, branch, port, server_id, status, env_vars, build_pack_type, \
-         build_command, run_command, dockerfile_path, entrypoint, command, target, work_dir, \
-         privileged, memory_limit, cpu_limit, \
-         CAST(created_at AS TEXT) as created_at, CAST(updated_at AS TEXT) as updated_at, \
-         last_commit_hash, tunnel_id, cloudflare_url, backup_cloudflare_url, backup_tunnel_id, cf_worker_url, deploy_type, registry_image, \
-         auto_deploy_enabled, auto_deploy_interval, auto_deploy_timeout, \
-         CAST(last_auto_deploy_check AS TEXT) as last_auto_deploy_check \
-         FROM applications \
-         WHERE auto_deploy_enabled = 1 AND name NOT LIKE 'cf-tunnel-%' AND TRIM(name) != ''"
+    let apps = match fetch_applications_where(
+        &state.db,
+        "WHERE auto_deploy_enabled = 1 AND name NOT LIKE 'cf-tunnel-%' AND TRIM(name) != ''",
     )
-    .fetch_all(&state.db)
     .await {
         Ok(a) => a,
         Err(e) => return Err((StatusCode::INTERNAL_SERVER_ERROR, e.to_string())),
@@ -667,14 +643,57 @@ pub async fn check_all_applications_deploy(
 }
 
 pub async fn delete_application(State(state): State<AppState>, AxumPath(app_id): AxumPath<String>) -> Result<Json<bool>, (StatusCode, String)> {
+    let mut tx = crate::db::ImmediateTx::begin(&state.db)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+
     let app = sqlx::query_as::<_, Application>("SELECT * FROM applications WHERE id = ?")
         .bind(&app_id)
-        .fetch_optional(&state.db)
+        .fetch_optional(tx.conn())
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
         .ok_or((StatusCode::NOT_FOUND, "Application not found".to_string()))?;
 
     let app_name_clean = app.name.trim().to_string();
+    if !app_name_clean.is_empty() {
+        crate::utils::validate_docker_name(&app_name_clean)
+            .map_err(|e| (StatusCode::BAD_REQUEST, format!("Təhlükəli tətbiq adı ilə əməliyyat rədd edildi: {}", e)))?;
+    }
+
+    let _ = sqlx::query("DELETE FROM deployments WHERE application_id = ?")
+        .bind(&app_id)
+        .execute(tx.conn())
+        .await;
+
+    sqlx::query("DELETE FROM applications WHERE id = ?")
+        .bind(&app_id)
+        .execute(tx.conn())
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+    let server_opt = if !app_name_clean.is_empty()
+        && app.server_id != "local-server-id"
+        && app.server_id != "local"
+        && !app.server_id.is_empty()
+    {
+        sqlx::query_as::<_, Server>("SELECT * FROM servers WHERE id = ?")
+            .bind(&app.server_id)
+            .fetch_optional(tx.conn())
+            .await
+            .ok()
+            .flatten()
+    } else {
+        None
+    };
+
+    tx.commit().await.map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+
+    state.status_probe.remove_app(&app_id).await;
+    let cancelled_dep_ids = state.deploy_queue.cancel_app(&app_id).await;
+    for cid in cancelled_dep_ids {
+        let _ = state.executor.signal_cancellation(&cid).await;
+    }
+
     if !app_name_clean.is_empty() {
         if app.server_id == "local-server-id" || app.server_id == "local" || app.server_id.is_empty() {
             let container_name = app_name_clean.clone();
@@ -684,32 +703,15 @@ pub async fn delete_application(State(state): State<AppState>, AxumPath(app_id):
                     .output()
                     .await;
             });
-        } else if let Ok(Some(server)) = sqlx::query_as::<_, Server>("SELECT * FROM servers WHERE id = ?")
-            .bind(&app.server_id)
-            .fetch_optional(&state.db)
-            .await
-        {
-            let cleanup_cmd = format!("sudo docker rm -f {} || true", app_name_clean);
+        } else if let Some(server) = server_opt {
+            let cleanup_cmd = format!("sudo docker rm -f {} || true", crate::utils::shell_escape(&app_name_clean));
+            let db_clone = state.db.clone();
+            let exec_clone = state.executor.clone();
             tokio::spawn(async move {
-                let _ = run_ssh_command(&server, &cleanup_cmd).await;
+                let _ = run_ssh_command_with_executor(&db_clone, &exec_clone, &server, &cleanup_cmd).await;
             });
         }
     }
-
-    let mut tx = state.db.begin().await.map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-
-    let _ = sqlx::query("DELETE FROM deployments WHERE application_id = ?")
-        .bind(&app_id)
-        .execute(&mut *tx)
-        .await;
-
-    sqlx::query("DELETE FROM applications WHERE id = ?")
-        .bind(&app_id)
-        .execute(&mut *tx)
-        .await
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-
-    tx.commit().await.map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
     let display_name = if app.name.trim().is_empty() { "Adsız Layihə" } else { &app.name };
     add_activity_log_pro(&state.db, &format!("Tətbiq silindi: '{}'", display_name), "warning", Some("System"), Some("admin"), Some(&app_id), None).await;
@@ -728,6 +730,9 @@ pub async fn stop_application(
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
         .ok_or((StatusCode::NOT_FOUND, "Application not found".to_string()))?;
 
+    crate::utils::validate_docker_name(&app.name)
+        .map_err(|e| (StatusCode::BAD_REQUEST, format!("Təhlükəli tətbiq adı ilə əməliyyat rədd edildi: {}", e)))?;
+
     let is_local = app.server_id == "local-server-id" || app.server_id == "local" || app.server_id.is_empty();
     let res = if is_local {
         let app_name = app.name.clone();
@@ -745,8 +750,8 @@ pub async fn stop_application(
             .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
             .ok_or((StatusCode::NOT_FOUND, "Server not found".to_string()))?;
 
-        let cmd = format!("sudo docker stop {}", app.name);
-        run_ssh_command(&server, &cmd).await.map(|_| true)
+        let cmd = format!("sudo docker stop {}", crate::utils::shell_escape(&app.name));
+        run_ssh_command_with_executor(&state.db, &state.executor, &server, &cmd).await.map(|_| true)
     };
 
     let _ = sqlx::query("UPDATE applications SET status = 'stopped' WHERE id = ?")
@@ -777,6 +782,9 @@ pub async fn restart_application(
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
         .ok_or((StatusCode::NOT_FOUND, "Application not found".to_string()))?;
 
+    crate::utils::validate_docker_name(&app.name)
+        .map_err(|e| (StatusCode::BAD_REQUEST, format!("Təhlükəli tətbiq adı ilə əməliyyat rədd edildi: {}", e)))?;
+
     let is_local = app.server_id == "local-server-id" || app.server_id == "local" || app.server_id.is_empty();
     let res = if is_local {
         let app_name = app.name.clone();
@@ -794,16 +802,23 @@ pub async fn restart_application(
             .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
             .ok_or((StatusCode::NOT_FOUND, "Server not found".to_string()))?;
 
-        let cmd = format!("sudo docker restart {}", app.name);
-        run_ssh_command(&server, &cmd).await.map(|_| true)
+        let cmd = format!("sudo docker restart {}", crate::utils::shell_escape(&app.name));
+        run_ssh_command_with_executor(&state.db, &state.executor, &server, &cmd).await.map(|_| true)
     };
 
     let new_status = if res.is_ok() { "running" } else { "stopped" };
-    let _ = sqlx::query("UPDATE applications SET status = ? WHERE id = ?")
-        .bind(new_status)
-        .bind(&app_id)
-        .execute(&state.db)
-        .await;
+    if res.is_ok() {
+        let _ = sqlx::query("UPDATE applications SET status = 'running', runtime_status = 'running', runtime_checked_at = CURRENT_TIMESTAMP, runtime_error = NULL WHERE id = ?")
+            .bind(&app_id)
+            .execute(&state.db)
+            .await;
+    } else {
+        let _ = sqlx::query("UPDATE applications SET status = ? WHERE id = ?")
+            .bind(new_status)
+            .bind(&app_id)
+            .execute(&state.db)
+            .await;
+    }
 
     match res {
         Ok(_) => {
@@ -835,71 +850,24 @@ pub async fn get_runtime_logs(
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
         .ok_or((StatusCode::NOT_FOUND, "Server not found".to_string()))?;
 
-    let temp_key_path = std::env::temp_dir().join(format!("temp_logs_key_{}.key", uuid::Uuid::new_v4())).to_string_lossy().into_owned();
-    
-    let key_content = if let Some(ref kid) = server.ssh_key_id {
-        let db_key: Option<(String,)> = sqlx::query_as("SELECT private_key FROM ssh_keys WHERE id = ?")
-            .bind(kid)
-            .fetch_optional(&state.db)
-            .await
-            .unwrap_or_default();
-        db_key.map(|r| r.0).unwrap_or_else(|| server.ssh_key.clone())
-    } else {
-        server.ssh_key.clone()
-    };
+    crate::utils::validate_docker_name(&app.name)
+        .map_err(|e| (StatusCode::BAD_REQUEST, format!("Etibarsız tətbiq adı: {}", e)))?;
 
-    let key_content = if key_content.contains("BEGIN ") {
-        key_content
-    } else {
-        std::fs::read_to_string(key_content.trim()).unwrap_or_else(|_| server.ssh_key.clone())
-    };
-
-    let normalized_key = key_content.replace("\r\n", "\n").replace('\r', "\n").trim().to_string() + "\n";
-    if let Err(e) = std::fs::write(&temp_key_path, &normalized_key) {
-        return Err((StatusCode::INTERNAL_SERVER_ERROR, format!("Failed to write key: {}", e)));
-    }
-
-    #[cfg(target_os = "windows")]
+    let cmd = format!("sudo docker logs --tail 200 {}", crate::utils::shell_escape(&app.name));
+    let output = match crate::ssh::execute_server_command(
+        &state.db,
+        &state.executor,
+        &server,
+        &cmd,
+        std::time::Duration::from_secs(15),
+    )
+    .await
     {
-        let identity = std::env::var("USERNAME").unwrap_or_else(|_| "Administrator".to_string());
-        let _ = std::process::Command::new("icacls").args(&[&temp_key_path, "/inheritance:r"]).output();
-        let _ = std::process::Command::new("icacls").args(&[&temp_key_path, "/grant:r", &format!("{}:F", identity)]).output();
-    }
-
-    #[cfg(not(target_os = "windows"))]
-    {
-        let _ = std::process::Command::new("chmod").args(&["600", &temp_key_path]).output();
-    }
-
-    let cmd = format!("sudo docker logs --tail 200 {}", app.name);
-    let output = match {
-        if server.ip == "local" || server.ip == "127.0.0.1" {
-            let local_cmd = cmd.replace("sudo ", "");
-            tokio::process::Command::new("sh")
-                .arg("-c")
-                .arg(&local_cmd)
-                .output()
-                .await
-        } else {
-            tokio::process::Command::new("ssh")
-                .args(&[
-                    "-o", "StrictHostKeyChecking=no",
-                    "-o", "ConnectTimeout=5",
-                    "-o", "ServerAliveInterval=3",
-                    "-o", "ServerAliveCountMax=2",
-                    "-i", &temp_key_path,
-                    &format!("{}@{}", server.ssh_user, server.ip),
-                    &cmd
-                ])
-                .output()
-                .await
-        }
-    } {
-        Ok(o) => {
-            let mut logs = String::from_utf8_lossy(&o.stdout).to_string();
-            let stderr = String::from_utf8_lossy(&o.stderr).to_string();
+        Ok((_code, mut logs, stderr)) => {
             if !stderr.is_empty() {
-                if !logs.is_empty() { logs.push('\n'); }
+                if !logs.is_empty() {
+                    logs.push('\n');
+                }
                 logs.push_str(&stderr);
             }
             logs
@@ -907,88 +875,28 @@ pub async fn get_runtime_logs(
         Err(e) => format!("SSH Error: {}", e),
     };
 
-    let _ = std::fs::remove_file(&temp_key_path);
     Ok(Json(output))
 }
 
-pub async fn run_ssh_command(server: &Server, cmd: &str) -> Result<String, String> {
-    let db_path = if std::path::Path::new("/.dockerenv").exists() || (cfg!(target_family = "unix") && std::path::Path::new("/app/data").exists()) {
-        "/app/data/masterdeploy.db".to_string()
-    } else {
-        "masterdeploy.db".to_string()
-    };
-    if let Ok(pool) = SqlitePool::connect(&format!("sqlite:{}", db_path)).await {
-        run_ssh_command_impl(&pool, server, cmd).await
-    } else {
-        Err("Failed to open database for SSH key retrieval".to_string())
+pub async fn run_ssh_command(db: &SqlitePool, server: &Server, cmd: &str) -> Result<String, String> {
+    let executor: std::sync::Arc<dyn crate::executor::CommandExecutor> =
+        std::sync::Arc::new(crate::executor::RealCommandExecutor::new());
+    run_ssh_command_with_executor(db, &executor, server, cmd).await
+}
+
+pub async fn run_ssh_command_with_executor(
+    db: &SqlitePool,
+    executor: &std::sync::Arc<dyn crate::executor::CommandExecutor>,
+    server: &Server,
+    cmd: &str,
+) -> Result<String, String> {
+    match crate::ssh::execute_server_command(db, executor, server, cmd, std::time::Duration::from_secs(15)).await {
+        Ok((0, stdout, _stderr)) => Ok(stdout),
+        Ok((_code, _stdout, stderr)) => Err(format!("Command failed: {}", stderr)),
+        Err(e) => Err(e),
     }
 }
 
 pub async fn run_ssh_command_impl(db: &SqlitePool, server: &Server, cmd: &str) -> Result<String, String> {
-    let temp_key_path = std::env::temp_dir().join(format!("temp_cmd_key_{}.key", uuid::Uuid::new_v4())).to_string_lossy().into_owned();
-    
-    let key_content = if let Some(ref kid) = server.ssh_key_id {
-        let db_key: Option<(String,)> = sqlx::query_as("SELECT private_key FROM ssh_keys WHERE id = ?")
-            .bind(kid)
-            .fetch_optional(db)
-            .await
-            .unwrap_or_default();
-        db_key.map(|r| r.0).unwrap_or_else(|| server.ssh_key.clone())
-    } else {
-        server.ssh_key.clone()
-    };
-
-    let key_content = if key_content.contains("BEGIN ") {
-        key_content
-    } else {
-        std::fs::read_to_string(key_content.trim()).unwrap_or_else(|_| server.ssh_key.clone())
-    };
-
-    let normalized_key = key_content.replace("\r\n", "\n").replace('\r', "\n").trim().to_string() + "\n";
-    if let Err(e) = std::fs::write(&temp_key_path, &normalized_key) {
-        return Err(format!("Failed to write key: {}", e));
-    }
-
-    #[cfg(target_os = "windows")]
-    {
-        let identity = std::env::var("USERNAME").unwrap_or_else(|_| "Administrator".to_string());
-        let _ = std::process::Command::new("icacls").args(&[&temp_key_path, "/inheritance:r"]).output();
-        let _ = std::process::Command::new("icacls").args(&[&temp_key_path, "/grant:r", &format!("{}:F", identity)]).output();
-    }
-
-    #[cfg(not(target_os = "windows"))]
-    {
-        let _ = std::process::Command::new("chmod").args(&["600", &temp_key_path]).output();
-    }
-
-    let output = if server.ip == "local" || server.ip == "127.0.0.1" {
-        let local_cmd = cmd.replace("sudo ", "");
-        tokio::process::Command::new("sh")
-            .arg("-c")
-            .arg(&local_cmd)
-            .output()
-            .await
-    } else {
-        let ssh_bin = if cfg!(target_os = "windows") { "C:\\Windows\\System32\\OpenSSH\\ssh.exe" } else { "ssh" };
-        tokio::process::Command::new(ssh_bin)
-            .args(&[
-                "-o", "StrictHostKeyChecking=no",
-                "-o", "ConnectTimeout=10",
-                "-o", "ServerAliveInterval=3",
-                "-o", "ServerAliveCountMax=2",
-                "-i", &temp_key_path,
-                &format!("{}@{}", server.ssh_user, server.ip),
-                cmd
-            ])
-            .output()
-            .await
-    };
-
-    let _ = std::fs::remove_file(&temp_key_path);
-
-    match output {
-        Ok(out) if out.status.success() => Ok(String::from_utf8_lossy(&out.stdout).to_string()),
-        Ok(out) => Err(format!("Command failed: {}", String::from_utf8_lossy(&out.stderr))),
-        Err(e) => Err(format!("Failed to execute command: {}", e)),
-    }
+    run_ssh_command(db, server, cmd).await
 }

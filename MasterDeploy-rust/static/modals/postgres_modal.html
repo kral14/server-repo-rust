@@ -14,7 +14,7 @@
             
             <!-- Sol: Server seçimi və Yenilə -->
             <div style="display: flex; align-items: center; gap: 8px;">
-                <span style="font-size: 0.72rem; color: #94a3b8; text-transform: uppercase; font-weight: 600; letter-spacing: 0.5px;">Server:</span>
+                <span style="font-size: 0.72rem; color: #94a3b8; text-transform: uppercase; font-weight: 600; letter-spacing: 0.5px;"><span data-i18n="pg.server">Server:</span></span>
                 <select id="pg-server-select" onchange="onPgServerSelectChange()" 
                         style="height: 32px; padding: 4px 10px; border-radius: 6px; background: rgba(0,0,0,0.5); border: 1px solid var(--card-border); color: #fff; font-size: 0.8rem; line-height: 22px; cursor: pointer; outline: none; min-width: 220px;">
                     <!-- Server options dynamically loaded -->
@@ -31,7 +31,7 @@
                             title="Xarici giriş statusu (DBeaver / Python üçün). Klikləyərək aça və ya bağlaya bilərsiniz"
                             style="height: 32px; padding: 0 10px; font-size: 0.73rem; font-weight: 500; border-radius: 6px; display: inline-flex; align-items: center; gap: 6px; cursor: pointer; transition: all 0.2s; border: 1px solid rgba(255,255,255,0.1); background: rgba(0,0,0,0.4);">
                         <span id="pg-port-dot" style="width: 7px; height: 7px; border-radius: 50%; background: #94a3b8;"></span>
-                        <span id="pg-port-text">Port 5432: Yoxlanılır</span>
+                        <span id="pg-port-text"><span data-i18n="pg.portChecking">Port 5432: Yoxlanılır</span></span>
                     </button>
                 </div>
 
@@ -39,7 +39,7 @@
                     <button type="button" class="btn btn-primary" onclick="installPgEngineOnServer()" id="pg-install-btn" 
                             style="height: 32px; padding: 0 10px; font-size: 0.78rem; background: #059669; border: none; display: inline-flex; align-items: center; gap: 4px; border-radius: 6px;">
                         <i data-lucide="download" style="width: 12px; height: 12px;"></i>
-                        <span>Quraşdır</span>
+                        <span><span data-i18n="pg.install">Quraşdır</span></span>
                     </button>
                 </div>
             </div>
@@ -48,7 +48,7 @@
             <div id="pg-create-section" style="display: none; align-items: center; gap: 6px;">
                 <div style="display: flex; align-items: center; background: rgba(0,0,0,0.5); border: 1px solid rgba(59,130,246,0.35); border-radius: 6px; padding: 0 8px; height: 32px;">
                     <i data-lucide="plus-circle" style="width: 13px; height: 13px; color: #60a5fa; margin-right: 6px;"></i>
-                    <input type="text" id="pg-new-app-name" placeholder="Layihə adı (məs: floorgame)" 
+                    <input type="text" id="pg-new-app-name" placeholder="Layihə adı (məs: floorgame)" data-i18n-placeholder="pg.projectPlaceholder" 
                            onkeydown="if(event.key==='Enter') generateNewPgDatabase()"
                            style="height: 28px; width: 180px; background: transparent; border: none; color: #fff; font-size: 0.8rem; outline: none;">
                 </div>
@@ -56,7 +56,7 @@
                 <button type="button" class="btn btn-primary" onclick="generateNewPgDatabase()" id="pg-generate-btn" 
                         style="height: 32px; padding: 0 12px; font-weight: 500; font-size: 0.78rem; display: inline-flex; align-items: center; gap: 5px; background: #2563eb; border: none; border-radius: 6px; white-space: nowrap;">
                     <i data-lucide="sparkles" style="width: 12px; height: 12px;"></i>
-                    <span>Yarat</span>
+                    <span><span data-i18n="pg.create">Yarat</span></span>
                 </button>
             </div>
         </div>
@@ -76,7 +76,7 @@
                     <button type="button" class="btn btn-primary" onclick="copyResultConnStr()" id="pg-copy-result-btn" 
                             style="height: 24px; padding: 0 8px; background: #10b981; border: none; font-size: 0.72rem; font-weight: 500; display: inline-flex; align-items: center; gap: 3px;">
                         <i data-lucide="copy" style="width: 10px; height: 10px;"></i>
-                        <span>Kopyala</span>
+                        <span><span data-i18n="pg.copy">Kopyala</span></span>
                     </button>
                     <button type="button" onclick="document.getElementById('pg-result-box').style.display='none'" style="border:none; background:transparent; color:#94a3b8; cursor:pointer; padding: 0 4px; display: inline-flex; align-items: center;">
                         <i data-lucide="x" style="width: 12px; height: 12px;"></i>
@@ -90,17 +90,17 @@
             <table style="width: 100%; border-collapse: collapse; font-size: 0.75rem; text-align: left;">
                 <thead>
                     <tr style="background: rgba(255,255,255,0.02); border-bottom: 1px solid var(--card-border); color: #64748b; font-size: 0.68rem; text-transform: uppercase; letter-spacing: 0.5px;">
-                        <th style="padding: 5px 8px; width: 110px;">Layihə</th>
-                        <th style="padding: 5px 8px; width: 140px;">Baza / User</th>
+                        <th style="padding: 5px 8px; width: 110px;"><span data-i18n="pg.project">Layihə</span></th>
+                        <th style="padding: 5px 8px; width: 140px;"><span data-i18n="pg.databaseUser">Baza / User</span></th>
                         <th style="padding: 5px 8px; width: 50px;">Port</th>
-                        <th style="padding: 5px 8px; min-width: 380px;">Connection String</th>
-                        <th style="padding: 5px 8px; width: 60px; text-align: right;">Sil</th>
+                        <th style="padding: 5px 8px; min-width: 380px;"><span data-i18n="pg.connection">Connection String</span></th>
+                        <th style="padding: 5px 8px; width: 60px; text-align: right;"><span data-i18n="ui.59"><span data-i18n="ui.59">Sil</span></span></th>
                     </tr>
                 </thead>
                 <tbody id="pg-databases-tbody">
                     <tr>
                         <td colspan="5" style="padding: 16px; text-align: center; color: var(--text-secondary); font-size: 0.75rem;">
-                            Məlumatlar yüklənir...
+                            <span data-i18n="pg.loading">Məlumatlar yüklənir...</span>
                         </td>
                     </tr>
                 </tbody>
@@ -110,7 +110,7 @@
         <!-- Alt məlumat (incə zolaq) -->
         <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 6px; padding: 0 2px; font-size: 0.68rem; color: #64748b;">
             <span id="pg-db-count-badge">0 baza</span>
-            <span>🔒 Default olaraq IP və şifrələr gizlidir. Göz və ya detal ilə aça bilərsiniz.</span>
+            <span><span data-i18n="pg.private">🔒 Default olaraq IP və şifrələr gizlidir. Göz və ya detal ilə aça bilərsiniz.</span></span>
         </div>
 
     </div>

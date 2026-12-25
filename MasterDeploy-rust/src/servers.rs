@@ -5,7 +5,11 @@ use axum::{
     Json, Router,
 };
 use uuid::Uuid;
-use crate::models::{CreateServerInput, UpdateServerInput, Server, SshKey, CreateSshKeyInput};
+use crate::models::{
+    CreateServerInput, CreateSshKeyInput, Server, ServerHostKeyRecord, ServerResponse,
+    SshKeyResponse, TrustHostKeyInput, UpdateServerInput, UpdateSshKeyInput,
+    SERVER_RESPONSE_COLUMNS,
+};
 use crate::utils::add_activity_log_pro;
 use crate::ssh;
 use crate::AppState;
@@ -21,6 +25,10 @@ pub fn servers_router() -> Router<AppState> {
         .route("/:server_id/volumes", get(list_server_volumes))
         .route("/:server_id/volumes/:volume_name", post(delete_server_volume))
         .route("/:server_id/clean", post(clean_server))
+        .route("/:server_id/host-key", get(get_server_host_key))
+        .route("/:server_id/host-key/probe", post(probe_server_host_key_handler))
+        .route("/:server_id/host-key/trust", post(trust_server_host_key_handler))
+        .route("/:server_id/host-key/retrust", post(retrust_server_host_key_handler))
 }
 
 pub fn ssh_keys_router() -> Router<AppState> {
@@ -30,15 +38,31 @@ pub fn ssh_keys_router() -> Router<AppState> {
         .route("/generate-rsa", post(generate_rsa_keypair))
 }
 
-pub async fn list_servers(State(state): State<AppState>) -> Result<Json<Vec<Server>>, (StatusCode, String)> {
-    let servers = sqlx::query_as::<_, Server>("SELECT * FROM servers ORDER BY created_at DESC")
+pub async fn list_servers(State(state): State<AppState>) -> Result<Json<Vec<ServerResponse>>, (StatusCode, String)> {
+    let has_hk = ssh::servers_has_host_key_columns(&state.db).await;
+    let query = if has_hk {
+        format!(
+            "SELECT {} FROM servers ORDER BY created_at DESC",
+            SERVER_RESPONSE_COLUMNS
+        )
+    } else {
+        "SELECT id, name, ip, ssh_user, ssh_key_id, CAST(created_at AS TEXT) as created_at, CAST(updated_at AS TEXT) as updated_at FROM servers ORDER BY created_at DESC".to_string()
+    };
+    let mut servers = sqlx::query_as::<_, ServerResponse>(&query)
         .fetch_all(&state.db)
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    if !has_hk {
+        for s in &mut servers {
+            if s.host_key_status.is_empty() {
+                s.host_key_status = if ssh::is_local_ip(&s.ip) { "local".to_string() } else { "unverified".to_string() };
+            }
+        }
+    }
     Ok(Json(servers))
 }
 
-pub async fn create_server(State(state): State<AppState>, Json(input): Json<CreateServerInput>) -> Result<(StatusCode, Json<Server>), (StatusCode, String)> {
+pub async fn create_server(State(state): State<AppState>, Json(input): Json<CreateServerInput>) -> Result<(StatusCode, Json<ServerResponse>), (StatusCode, String)> {
     let exists: Option<(String,)> = sqlx::query_as("SELECT id FROM servers WHERE ip = ?")
         .bind(&input.ip)
         .fetch_optional(&state.db)
@@ -65,37 +89,72 @@ pub async fn create_server(State(state): State<AppState>, Json(input): Json<Crea
         input.ssh_key.clone()
     };
 
-    sqlx::query("INSERT INTO servers (id, name, ip, ssh_user, ssh_key, ssh_key_id) VALUES (?, ?, ?, ?, ?, ?)")
-        .bind(&id)
-        .bind(&input.name)
-        .bind(&input.ip)
-        .bind(&input.ssh_user)
-        .bind(&ssh_key_content)
-        .bind(&input.ssh_key_id)
-        .execute(&state.db)
-        .await
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let host_key_status = if ssh::is_local_ip(&input.ip) {
+        "local".to_string()
+    } else {
+        "unverified".to_string()
+    };
+
+    if ssh::servers_has_host_key_columns(&state.db).await {
+        sqlx::query("INSERT INTO servers (id, name, ip, ssh_user, ssh_key, ssh_key_id, host_key_status) VALUES (?, ?, ?, ?, ?, ?, ?)")
+            .bind(&id)
+            .bind(&input.name)
+            .bind(&input.ip)
+            .bind(&input.ssh_user)
+            .bind(&ssh_key_content)
+            .bind(&input.ssh_key_id)
+            .bind(&host_key_status)
+            .execute(&state.db)
+            .await
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    } else {
+        sqlx::query("INSERT INTO servers (id, name, ip, ssh_user, ssh_key, ssh_key_id) VALUES (?, ?, ?, ?, ?, ?)")
+            .bind(&id)
+            .bind(&input.name)
+            .bind(&input.ip)
+            .bind(&input.ssh_user)
+            .bind(&ssh_key_content)
+            .bind(&input.ssh_key_id)
+            .execute(&state.db)
+            .await
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    }
     
-    let server = Server {
+    let server = ServerResponse {
         id,
         name: input.name,
         ip: input.ip,
         ssh_user: input.ssh_user,
-        ssh_key: input.ssh_key,
         ssh_key_id: input.ssh_key_id,
         created_at: String::new(),
         updated_at: String::new(),
+        host_key_status,
+        host_key_algorithm: None,
+        host_key_fingerprint: None,
+        host_key_trusted_at: None,
+        host_key_last_seen_at: None,
+        host_key_mismatch_fingerprint: None,
+        host_key_mismatch_algorithm: None,
     };
     Ok((StatusCode::CREATED, Json(server)))
 }
 
-pub async fn get_server(State(state): State<AppState>, AxumPath(server_id): AxumPath<String>) -> Result<Json<Server>, (StatusCode, String)> {
-    let server = sqlx::query_as::<_, Server>("SELECT * FROM servers WHERE id = ?")
+pub async fn get_server(State(state): State<AppState>, AxumPath(server_id): AxumPath<String>) -> Result<Json<ServerResponse>, (StatusCode, String)> {
+    let has_hk = ssh::servers_has_host_key_columns(&state.db).await;
+    let query = if has_hk {
+        format!("SELECT {} FROM servers WHERE id = ?", SERVER_RESPONSE_COLUMNS)
+    } else {
+        "SELECT id, name, ip, ssh_user, ssh_key_id, CAST(created_at AS TEXT) as created_at, CAST(updated_at AS TEXT) as updated_at FROM servers WHERE id = ?".to_string()
+    };
+    let mut server = sqlx::query_as::<_, ServerResponse>(&query)
         .bind(&server_id)
         .fetch_optional(&state.db)
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
         .ok_or((StatusCode::NOT_FOUND, "Server not found".to_string()))?;
+    if !has_hk && server.host_key_status.is_empty() {
+        server.host_key_status = if ssh::is_local_ip(&server.ip) { "local".to_string() } else { "unverified".to_string() };
+    }
     Ok(Json(server))
 }
 
@@ -115,45 +174,85 @@ pub async fn update_server(
         return Err((StatusCode::BAD_REQUEST, "Bu IP ünvanına malik server artıq mövcuddur!".to_string()));
     }
 
+    let existing: Option<(String, String)> = sqlx::query_as("SELECT ssh_key, ip FROM servers WHERE id = ?")
+        .bind(&server_id)
+        .fetch_optional(&state.db)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+    let (old_key, old_ip) = existing.ok_or((StatusCode::NOT_FOUND, "Server tapılmadı".to_string()))?;
+
     let ssh_key_content = if let Some(ref key_id) = input.ssh_key_id {
         if key_id.trim().is_empty() {
-            input.ssh_key.clone()
+            if input.ssh_key.trim().is_empty() { old_key } else { input.ssh_key.clone() }
         } else {
             let key_row: Option<(String,)> = sqlx::query_as("SELECT private_key FROM ssh_keys WHERE id = ?")
                 .bind(key_id)
                 .fetch_optional(&state.db)
                 .await
                 .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-            key_row.map(|(k,)| k).unwrap_or(input.ssh_key.clone())
+            key_row.map(|(k,)| k).unwrap_or_else(|| if input.ssh_key.trim().is_empty() { old_key } else { input.ssh_key.clone() })
         }
+    } else if input.ssh_key.trim().is_empty() {
+        old_key
     } else {
         input.ssh_key.clone()
     };
 
-    sqlx::query("UPDATE servers SET name = ?, ip = ?, ssh_user = ?, ssh_key = ?, ssh_key_id = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?")
+    if old_ip.trim() != input.ip.trim() && ssh::servers_has_host_key_columns(&state.db).await {
+        let new_hk_status = if ssh::is_local_ip(&input.ip) { "local" } else { "unverified" };
+        sqlx::query(
+            "UPDATE servers SET name = ?, ip = ?, ssh_user = ?, ssh_key = ?, ssh_key_id = ?, \
+             host_key_status = ?, host_key_algorithm = NULL, host_key_fingerprint = NULL, host_key_public = NULL, \
+             host_key_trusted_at = NULL, host_key_mismatch_fingerprint = NULL, host_key_mismatch_algorithm = NULL, host_key_mismatch_public = NULL, \
+             updated_at = CURRENT_TIMESTAMP WHERE id = ?"
+        )
         .bind(&input.name)
         .bind(&input.ip)
         .bind(&input.ssh_user)
         .bind(&ssh_key_content)
         .bind(&input.ssh_key_id)
+        .bind(new_hk_status)
         .bind(&server_id)
         .execute(&state.db)
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    } else {
+        sqlx::query("UPDATE servers SET name = ?, ip = ?, ssh_user = ?, ssh_key = ?, ssh_key_id = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?")
+            .bind(&input.name)
+            .bind(&input.ip)
+            .bind(&input.ssh_user)
+            .bind(&ssh_key_content)
+            .bind(&input.ssh_key_id)
+            .bind(&server_id)
+            .execute(&state.db)
+            .await
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    }
     Ok(Json(true))
 }
 
-#[derive(Debug, serde::Deserialize)]
-pub struct UpdateSshKeyInput {
-    pub name: String,
-    pub description: Option<String>,
-}
+// UpdateSshKeyInput is imported from crate::models
 
 pub async fn update_ssh_key(
     State(state): State<AppState>,
     AxumPath(key_id): AxumPath<String>,
     Json(input): Json<UpdateSshKeyInput>,
 ) -> Result<Json<bool>, (StatusCode, String)> {
+    if let Some(ref pk) = input.private_key {
+        if !pk.trim().is_empty() {
+            sqlx::query("UPDATE ssh_keys SET name = ?, description = ?, private_key = ? WHERE id = ?")
+                .bind(&input.name)
+                .bind(&input.description)
+                .bind(pk)
+                .bind(&key_id)
+                .execute(&state.db)
+                .await
+                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+            return Ok(Json(true));
+        }
+    }
+
     sqlx::query("UPDATE ssh_keys SET name = ?, description = ? WHERE id = ?")
         .bind(&input.name)
         .bind(&input.description)
@@ -164,19 +263,9 @@ pub async fn update_ssh_key(
     Ok(Json(true))
 }
 
-pub async fn list_ssh_keys(State(state): State<AppState>) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
-    #[derive(serde::Serialize, sqlx::FromRow)]
-    struct SshKeyWithServers {
-        id: String,
-        name: String,
-        description: Option<String>,
-        private_key: String,
-        created_at: String,
-        used_servers: Option<String>,
-    }
-
-    let keys = sqlx::query_as::<_, SshKeyWithServers>(
-        "SELECT k.id, k.name, k.description, k.private_key, CAST(k.created_at AS TEXT) as created_at, \
+pub async fn list_ssh_keys(State(state): State<AppState>) -> Result<Json<Vec<SshKeyResponse>>, (StatusCode, String)> {
+    let keys = sqlx::query_as::<_, SshKeyResponse>(
+        "SELECT k.id, k.name, k.description, CAST(k.created_at AS TEXT) as created_at, \
          (SELECT GROUP_CONCAT(s.name || ' (' || s.ip || ')', ', ') FROM servers s WHERE s.ssh_key_id = k.id) as used_servers \
          FROM ssh_keys k ORDER BY k.created_at DESC"
     )
@@ -184,13 +273,13 @@ pub async fn list_ssh_keys(State(state): State<AppState>) -> Result<Json<serde_j
     .await
     .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
-    Ok(Json(serde_json::to_value(keys).unwrap()))
+    Ok(Json(keys))
 }
 
 pub async fn create_ssh_key(
     State(state): State<AppState>,
     Json(input): Json<CreateSshKeyInput>,
-) -> Result<(StatusCode, Json<SshKey>), (StatusCode, String)> {
+) -> Result<(StatusCode, Json<SshKeyResponse>), (StatusCode, String)> {
     let id = Uuid::new_v4().to_string();
     sqlx::query("INSERT INTO ssh_keys (id, name, description, private_key) VALUES (?, ?, ?, ?)")
         .bind(&id)
@@ -201,12 +290,12 @@ pub async fn create_ssh_key(
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
-    let key = SshKey {
+    let key = SshKeyResponse {
         id,
         name: input.name,
         description: input.description,
-        private_key: String::new(),
         created_at: String::new(),
+        used_servers: None,
     };
 
     Ok((StatusCode::CREATED, Json(key)))
@@ -239,34 +328,42 @@ pub async fn delete_ssh_key(
 }
 
 pub async fn delete_server(State(state): State<AppState>, AxumPath(server_id): AxumPath<String>) -> Result<Json<bool>, (StatusCode, String)> {
-    let mut tx = state.db.begin().await.map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let mut tx = crate::db::ImmediateTx::begin(&state.db)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+
+    let server_name = sqlx::query_scalar::<_, String>("SELECT name FROM servers WHERE id = ?")
+        .bind(&server_id)
+        .fetch_optional(tx.conn())
+        .await
+        .unwrap_or_default()
+        .unwrap_or_else(|| "Naməlum".to_string());
 
     sqlx::query("DELETE FROM deployments WHERE application_id IN (SELECT id FROM applications WHERE server_id = ?)")
         .bind(&server_id)
-        .execute(&mut *tx)
+        .execute(tx.conn())
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
     sqlx::query("DELETE FROM applications WHERE server_id = ?")
         .bind(&server_id)
-        .execute(&mut *tx)
+        .execute(tx.conn())
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-
-    let server_name = sqlx::query_scalar::<_, String>("SELECT name FROM servers WHERE id = ?")
-        .bind(&server_id)
-        .fetch_optional(&state.db)
-        .await
-        .unwrap_or_default()
-        .unwrap_or_else(|| "Naməlum".to_string());
 
     sqlx::query("DELETE FROM servers WHERE id = ?")
         .bind(&server_id)
-        .execute(&mut *tx)
+        .execute(tx.conn())
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
-    tx.commit().await.map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    tx.commit().await.map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+
+    state.status_probe.remove_server(&server_id).await;
+    let cancelled_dep_ids = state.deploy_queue.cancel_server(&server_id).await;
+    for cid in cancelled_dep_ids {
+        let _ = state.executor.signal_cancellation(&cid).await;
+    }
 
     add_activity_log_pro(&state.db, &format!("Server silindi: '{}'", server_name), "warning", Some("Servers"), Some("admin"), Some(&server_id), None).await;
     Ok(Json(true))
@@ -293,111 +390,37 @@ pub async fn get_server_stats(
         }
     };
 
-    let temp_key_path = std::env::temp_dir().join(format!("temp_stats_key_{}.key", uuid::Uuid::new_v4())).to_string_lossy().into_owned();
-    let key_content = if let Some(ref kid) = server.ssh_key_id {
-        let db_key: Option<(String,)> = sqlx::query_as("SELECT private_key FROM ssh_keys WHERE id = ?")
-            .bind(kid)
-            .fetch_optional(&state.db)
-            .await
-            .unwrap_or_default();
-        db_key.map(|r| r.0).unwrap_or_else(|| server.ssh_key.clone())
-    } else {
-        server.ssh_key.clone()
-    };
-
-    let key_content = if key_content.contains("BEGIN ") {
-        key_content
-    } else {
-        std::fs::read_to_string(key_content.trim()).unwrap_or_else(|_| server.ssh_key.clone())
-    };
-
-    let normalized_key = key_content.replace("\r\n", "\n").replace('\r', "\n").trim().to_string() + "\n";
-    if let Err(e) = std::fs::write(&temp_key_path, &normalized_key) {
-        return Err((StatusCode::INTERNAL_SERVER_ERROR, format!("Failed to write key: {}", e)));
-    }
-
-    #[cfg(target_os = "windows")]
-    {
-        let identity = std::env::var("USERNAME").unwrap_or_else(|_| "Administrator".to_string());
-        let _ = std::process::Command::new("icacls").args(&[&temp_key_path, "/inheritance:r"]).output();
-        let _ = std::process::Command::new("icacls").args(&[&temp_key_path, "/grant:r", &format!("{}:F", identity)]).output();
-    }
-
-    #[cfg(not(target_os = "windows"))]
-    {
-        let _ = std::process::Command::new("chmod").args(&["600", &temp_key_path]).output();
-    }
-
     let cmd = "free -m | awk '/Mem:/{print $2,$3} /Swap:/{print $2,$3}'; nproc; df -h / | awk 'NR==2{print $2,$3,$4,$5}'; top -bn1 2>/dev/null | grep 'Cpu(s)' | awk '{print $2+$4}' || echo '0'; echo '---'; sudo docker stats --no-stream --format '{{.Name}} {{.CPUPerc}} {{.MemUsage}}' 2>/dev/null || true";
-    
-    let ssh_bin = if cfg!(target_os = "windows") { "C:\\Windows\\System32\\OpenSSH\\ssh.exe" } else { "ssh" };
-    
-    let run_future = async {
-        if server.ip == "local" || server.ip == "127.0.0.1" {
-            let local_cmd = cmd.replace("sudo ", "");
-            tokio::process::Command::new("sh")
-                .arg("-c")
-                .arg(&local_cmd)
-                .output()
-                .await
-        } else {
-            for attempt in 0..2 {
-                let res = tokio::process::Command::new(ssh_bin)
-                    .args(&[
-                        "-o", "StrictHostKeyChecking=no",
-                        "-o", "UserKnownHostsFile=/dev/null",
-                        "-o", "BatchMode=yes",
-                        "-o", "ConnectTimeout=5",
-                        "-o", "ServerAliveInterval=2",
-                        "-o", "ServerAliveCountMax=2",
-                        "-i", &temp_key_path,
-                        &format!("{}@{}", server.ssh_user, server.ip),
-                        cmd
-                    ])
-                    .output()
-                    .await;
-                
-                if let Ok(ref out) = res {
-                    if out.status.success() {
-                        return Ok(out.clone());
-                    }
-                }
+
+    let mut result_str = String::new();
+    let mut cmd_ok = false;
+    for attempt in 0..2 {
+        match ssh::execute_server_command(
+            &state.db,
+            &state.executor,
+            &server,
+            cmd,
+            std::time::Duration::from_secs(6),
+        )
+        .await
+        {
+            Ok((0, stdout, _)) => {
+                result_str = stdout;
+                cmd_ok = true;
+                break;
+            }
+            Err(e) if e.contains("SSH_HOST_KEY_") => {
+                break;
+            }
+            _ => {
                 if attempt == 0 {
                     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
                 }
             }
-            tokio::process::Command::new(ssh_bin)
-                .args(&[
-                    "-o", "StrictHostKeyChecking=no",
-                    "-o", "UserKnownHostsFile=/dev/null",
-                    "-o", "BatchMode=yes",
-                    "-o", "ConnectTimeout=5",
-                    "-i", &temp_key_path,
-                    &format!("{}@{}", server.ssh_user, server.ip),
-                    cmd
-                ])
-                .output()
-                .await
         }
-    };
+    }
 
-    let output_res = tokio::time::timeout(std::time::Duration::from_millis(6000), run_future).await;
-    let _ = std::fs::remove_file(&temp_key_path);
-
-    let output = match output_res {
-        Ok(Ok(out)) => out,
-        _ => {
-            return Ok(Json(serde_json::json!({
-                "total_ram_mb": 0, "used_ram_mb": 0, "ram_percent": 0,
-                "total_swap_mb": 0, "used_swap_mb": 0, "swap_percent": 0,
-                "cores": 0, "cpu_percent": 0,
-                "disk_total": "--", "disk_used": "--", "disk_free": "--", "disk_percent": 0,
-                "containers": {}
-            })));
-        }
-    };
-
-    if !output.status.success() {
+    if !cmd_ok {
         return Ok(Json(serde_json::json!({
             "total_ram_mb": 0, "used_ram_mb": 0, "ram_percent": 0,
             "total_swap_mb": 0, "used_swap_mb": 0, "swap_percent": 0,
@@ -406,8 +429,6 @@ pub async fn get_server_stats(
             "containers": {}
         })));
     }
-
-    let result_str = String::from_utf8_lossy(&output.stdout);
     let sections: Vec<&str> = result_str.split("---").collect();
 
     let mut total_ram_mb: u64 = 0;
@@ -523,80 +544,29 @@ pub async fn check_server_connection(
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
         .ok_or((StatusCode::NOT_FOUND, "Server not found".to_string()))?;
 
-    let temp_key_path = std::env::temp_dir().join(format!("temp_check_key_{}.key", uuid::Uuid::new_v4())).to_string_lossy().into_owned();
-    let key_content = if server.ssh_key.contains("BEGIN ") {
-        server.ssh_key.clone()
-    } else {
-        std::fs::read_to_string(server.ssh_key.trim()).unwrap_or_else(|_| server.ssh_key.clone())
-    };
-
-    let normalized_key = key_content.replace("\r\n", "\n").replace('\r', "\n").trim().to_string() + "\n";
-    if let Err(e) = std::fs::write(&temp_key_path, &normalized_key) {
-        return Ok(Json(serde_json::json!({
-            "success": false,
-            "error": format!("Key write error: {}", e)
-        })));
-    }
-
-    #[cfg(target_os = "windows")]
-    {
-        let identity = std::env::var("USERNAME").unwrap_or_else(|_| "Administrator".to_string());
-        let _ = std::process::Command::new("icacls").args(&[&temp_key_path, "/inheritance:r"]).output();
-        let _ = std::process::Command::new("icacls").args(&[&temp_key_path, "/grant:r", &format!("{}:F", identity)]).output();
-    }
-
-    #[cfg(not(target_os = "windows"))]
-    {
-        let _ = std::process::Command::new("chmod").args(&["600", &temp_key_path]).output();
-    }
-
     let cmd = "echo 'OK'";
-    let ssh_bin = if cfg!(target_os = "windows") { "C:\\Windows\\System32\\OpenSSH\\ssh.exe" } else { "ssh" };
-
-    let run_future = async {
-        if server.ip == "local" || server.ip == "127.0.0.1" {
-            tokio::process::Command::new("sh")
-                .arg("-c")
-                .arg(cmd)
-                .output()
-                .await
-        } else {
-            tokio::process::Command::new(ssh_bin)
-                .args(&[
-                    "-o", "StrictHostKeyChecking=no",
-                    "-o", "BatchMode=yes",
-                    "-o", "ConnectTimeout=4",
-                    "-o", "ServerAliveInterval=2",
-                    "-o", "ServerAliveCountMax=1",
-                    "-i", &temp_key_path,
-                    &format!("{}@{}", server.ssh_user, server.ip),
-                    cmd
-                ])
-                .output()
-                .await
-        }
-    };
-
-    let output_res = tokio::time::timeout(std::time::Duration::from_secs(5), run_future).await;
- 
-    let output = match output_res {
-        Ok(Ok(out)) => Ok(out),
-        Ok(Err(e)) => Err(format!("SSH prosesi başladılarkən sistem xətası yarandı: {}", e)),
-        Err(_) => Err("Qoşulma limiti aşdı (Timeout 5s). Serverə qoşulmaq mümkün olmadı.".to_string())
-    };
-
-    let _ = std::fs::remove_file(&temp_key_path);
-
-    let result = match output {
-        Ok(out) if out.status.success() => {
+    match ssh::execute_server_command(
+        &state.db,
+        &state.executor,
+        &server,
+        cmd,
+        std::time::Duration::from_secs(5),
+    )
+    .await
+    {
+        Ok((0, _, _)) => {
+            if !ssh::is_local_server(&server) {
+                let _ = sqlx::query("UPDATE servers SET host_key_last_seen_at = CURRENT_TIMESTAMP WHERE id = ?")
+                    .bind(&server_id)
+                    .execute(&state.db)
+                    .await;
+            }
             Ok(Json(serde_json::json!({
                 "success": true,
                 "message": "Connection successful!"
             })))
         }
-        Ok(out) => {
-            let err_msg = String::from_utf8_lossy(&out.stderr).to_string();
-            let out_msg = String::from_utf8_lossy(&out.stdout).to_string();
+        Ok((_code, out_msg, err_msg)) => {
             let full_err = format!("{}\n{}", out_msg, err_msg).trim().to_string();
             Ok(Json(serde_json::json!({
                 "success": false,
@@ -604,14 +574,20 @@ pub async fn check_server_connection(
             })))
         }
         Err(e) => {
+            let host_key_error_code = if e.contains("SSH_HOST_KEY_MISMATCH") {
+                Some("SSH_HOST_KEY_MISMATCH")
+            } else if e.contains("SSH_HOST_KEY_UNVERIFIED") {
+                Some("SSH_HOST_KEY_UNVERIFIED")
+            } else {
+                None
+            };
             Ok(Json(serde_json::json!({
                 "success": false,
-                "error": format!("Failed to spawn SSH process: {}", e)
+                "error": e,
+                "host_key_error_code": host_key_error_code
             })))
         }
-    };
-
-    result
+    }
 }
 
 pub async fn list_server_volumes(
@@ -625,84 +601,32 @@ pub async fn list_server_volumes(
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
         .ok_or((StatusCode::NOT_FOUND, "Server not found".to_string()))?;
 
-    let temp_key_path = std::env::temp_dir().join(format!("temp_vols_key_{}.key", uuid::Uuid::new_v4())).to_string_lossy().into_owned();
-    let key_content = if server.ssh_key.contains("BEGIN ") {
-        server.ssh_key.clone()
-    } else {
-        std::fs::read_to_string(server.ssh_key.trim()).unwrap_or_else(|_| server.ssh_key.clone())
-    };
-
-    let normalized_key = key_content.replace("\r\n", "\n").replace('\r', "\n").trim().to_string() + "\n";
-    if let Err(e) = std::fs::write(&temp_key_path, &normalized_key) {
-        return Err((StatusCode::INTERNAL_SERVER_ERROR, format!("Failed to write key: {}", e)));
-    }
-
-    #[cfg(target_os = "windows")]
-    {
-        let identity = std::env::var("USERNAME").unwrap_or_else(|_| "Administrator".to_string());
-        let _ = std::process::Command::new("icacls").args(&[&temp_key_path, "/inheritance:r"]).output();
-        let _ = std::process::Command::new("icacls").args(&[&temp_key_path, "/grant:r", &format!("{}:F", identity)]).output();
-    }
-
-    #[cfg(not(target_os = "windows"))]
-    {
-        let _ = std::process::Command::new("chmod").args(&["600", &temp_key_path]).output();
-    }
-
-    let cmd = "sudo docker volume ls --format '{{.Name}} {{.Driver}}' && echo '---' && \
+    let unix_cmd = "sudo docker volume ls --format '{{.Name}} {{.Driver}}' && echo '---' && \
                sudo docker ps -a --format '{{.Names}}' | xargs -I {} sh -c 'echo -n \"{} \"; sudo docker inspect --format \"{{range .Mounts}}{{.Name}} {{end}}\" {}' && echo '---' && \
                sudo docker system df -v | awk '/VOLUME NAME/{flag=1;next}/^$/{flag=0}flag{print $1,$3}' && echo '---' && \
                df -h / | awk 'NR==2 {print $2,$4,$5}' && echo '---' && \
                sudo docker ps -a --size --format '{{.Names}}:::{{.Size}}'";
 
-    let ssh_bin = if cfg!(target_os = "windows") { "C:\\Windows\\System32\\OpenSSH\\ssh.exe" } else { "ssh" };
-    
-    let run_future = async {
-        if server.ip == "local" || server.ip == "127.0.0.1" {
-            if cfg!(target_os = "windows") {
-                let win_cmd = "docker volume ls --format '{{.Name}} {{.Driver}}'; echo '---'; docker ps -a --format '{{.Names}}' | foreach { $name = $_; $mounts = (docker inspect --format '{{range .Mounts}}{{.Name}} {{end}}' $name); echo \"$name mounted: $mounts\" }; echo '---'; docker volume ls --format '{{.Name}}' | foreach { echo \"$_ 0B\" }";
-                tokio::process::Command::new("powershell")
-                    .args(&["-Command", win_cmd])
-                    .output()
-                    .await
-            } else {
-                let local_cmd = cmd.replace("sudo ", "");
-                tokio::process::Command::new("sh")
-                    .arg("-c")
-                    .arg(&local_cmd)
-                    .output()
-                    .await
-            }
-        } else {
-            tokio::process::Command::new(ssh_bin)
-                .args(&[
-                    "-o", "StrictHostKeyChecking=no",
-                    "-o", "BatchMode=yes",
-                    "-o", "ConnectTimeout=3",
-                    "-i", &temp_key_path,
-                    &format!("{}@{}", server.ssh_user, server.ip),
-                    cmd
-                ])
-                .output()
-                .await
-        }
+    let cmd = if ssh::is_local_server(&server) && cfg!(target_os = "windows") {
+        "docker volume ls --format '{{.Name}} {{.Driver}}'; echo '---'; docker ps -a --format '{{.Names}}' | foreach { $name = $_; $mounts = (docker inspect --format '{{range .Mounts}}{{.Name}} {{end}}' $name); echo \"$name mounted: $mounts\" }; echo '---'; docker volume ls --format '{{.Name}}' | foreach { echo \"$_ 0B\" }"
+    } else {
+        unix_cmd
     };
 
-    let output_res = tokio::time::timeout(std::time::Duration::from_secs(25), run_future).await;
-    let _ = std::fs::remove_file(&temp_key_path);
+    let (code, result_str, err) = ssh::execute_server_command(
+        &state.db,
+        &state.executor,
+        &server,
+        cmd,
+        std::time::Duration::from_secs(25),
+    )
+    .await
+    .map_err(|e| (StatusCode::GATEWAY_TIMEOUT, e))?;
 
-    let output = match output_res {
-        Ok(Ok(out)) => out,
-        _ => return Err((StatusCode::GATEWAY_TIMEOUT, "Server cavab vermədi və ya SSH vaxtı keçdi".to_string())),
-    };
-
-    if !output.status.success() {
-        let err = String::from_utf8_lossy(&output.stderr).to_string();
-        let out = String::from_utf8_lossy(&output.stdout).to_string();
-        return Err((StatusCode::INTERNAL_SERVER_ERROR, format!("Docker volumları oxunarkən xəta: {}\n{}", out, err)));
+    if code != 0 {
+        return Err((StatusCode::INTERNAL_SERVER_ERROR, format!("Docker volumları oxunarkən xəta: {}\n{}", result_str, err)));
     }
 
-    let result_str = String::from_utf8_lossy(&output.stdout);
     let sections: Vec<&str> = result_str.split("---").collect();
 
     let mut volumes_map = std::collections::HashMap::new();
@@ -804,73 +728,18 @@ pub async fn delete_server_volume(
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
         .ok_or((StatusCode::NOT_FOUND, "Server not found".to_string()))?;
 
-    let temp_key_path = std::env::temp_dir().join(format!("temp_delvol_key_{}.key", uuid::Uuid::new_v4())).to_string_lossy().into_owned();
-    let key_content = if server.ssh_key.contains("BEGIN ") {
-        server.ssh_key.clone()
-    } else {
-        std::fs::read_to_string(server.ssh_key.trim()).unwrap_or_else(|_| server.ssh_key.clone())
-    };
+    let cmd = format!("sudo docker volume rm {}", crate::utils::shell_escape(&volume_name));
+    let (code, _out, err) = ssh::execute_server_command(
+        &state.db,
+        &state.executor,
+        &server,
+        &cmd,
+        std::time::Duration::from_secs(25),
+    )
+    .await
+    .map_err(|e| (StatusCode::GATEWAY_TIMEOUT, e))?;
 
-    let normalized_key = key_content.replace("\r\n", "\n").replace('\r', "\n").trim().to_string() + "\n";
-    if let Err(e) = std::fs::write(&temp_key_path, &normalized_key) {
-        return Err((StatusCode::INTERNAL_SERVER_ERROR, format!("Failed to write key: {}", e)));
-    }
-
-    #[cfg(target_os = "windows")]
-    {
-        let identity = std::env::var("USERNAME").unwrap_or_else(|_| "Administrator".to_string());
-        let _ = std::process::Command::new("icacls").args(&[&temp_key_path, "/inheritance:r"]).output();
-        let _ = std::process::Command::new("icacls").args(&[&temp_key_path, "/grant:r", &format!("{}:F", identity)]).output();
-    }
-
-    #[cfg(not(target_os = "windows"))]
-    {
-        let _ = std::process::Command::new("chmod").args(&["600", &temp_key_path]).output();
-    }
-
-    let cmd = format!("sudo docker volume rm {}", volume_name);
-    let ssh_bin = if cfg!(target_os = "windows") { "C:\\Windows\\System32\\OpenSSH\\ssh.exe" } else { "ssh" };
-
-    let run_future = async {
-        if server.ip == "local" || server.ip == "127.0.0.1" {
-            let local_cmd = cmd.replace("sudo ", "");
-            if cfg!(target_os = "windows") {
-                tokio::process::Command::new("powershell")
-                    .args(&["-Command", &local_cmd])
-                    .output()
-                    .await
-            } else {
-                tokio::process::Command::new("sh")
-                    .arg("-c")
-                    .arg(&local_cmd)
-                    .output()
-                    .await
-            }
-        } else {
-            tokio::process::Command::new(ssh_bin)
-                .args(&[
-                    "-o", "StrictHostKeyChecking=no",
-                    "-o", "BatchMode=yes",
-                    "-o", "ConnectTimeout=5",
-                    "-i", &temp_key_path,
-                    &format!("{}@{}", server.ssh_user, server.ip),
-                    &cmd
-                ])
-                .output()
-                .await
-        }
-    };
-
-    let output_res = tokio::time::timeout(std::time::Duration::from_secs(25), run_future).await;
-    let _ = std::fs::remove_file(&temp_key_path);
-
-    let output = match output_res {
-        Ok(Ok(out)) => out,
-        _ => return Err((StatusCode::GATEWAY_TIMEOUT, "Server cavab vermədi və ya SSH vaxtı keçdi".to_string())),
-    };
-
-    if !output.status.success() {
-        let err = String::from_utf8_lossy(&output.stderr).to_string();
+    if code != 0 {
         return Err((StatusCode::INTERNAL_SERVER_ERROR, format!("Volumu silmək mümkün olmadı (Bəlkə hansısa konteyner hələ də istifadə edir?): {}", err)));
     }
 
@@ -938,78 +807,19 @@ pub async fn clean_server(
 
     let final_script = commands.join("\n");
 
-    let temp_key_path = std::env::temp_dir().join(format!("temp_clean_key_{}.key", uuid::Uuid::new_v4())).to_string_lossy().into_owned();
-    let key_content = if let Some(ref kid) = server.ssh_key_id {
-        let db_key: Option<(String,)> = sqlx::query_as("SELECT private_key FROM ssh_keys WHERE id = ?")
-            .bind(kid)
-            .fetch_optional(&state.db)
-            .await
-            .unwrap_or_default();
-        db_key.map(|r| r.0).unwrap_or_else(|| server.ssh_key.clone())
-    } else {
-        server.ssh_key.clone()
-    };
-
-    let key_content = if key_content.contains("BEGIN ") {
-        key_content
-    } else {
-        std::fs::read_to_string(key_content.trim()).unwrap_or_else(|_| server.ssh_key.clone())
-    };
-
-    let normalized_key = key_content.replace("\r\n", "\n").replace('\r', "\n").trim().to_string() + "\n";
-    if let Err(e) = std::fs::write(&temp_key_path, &normalized_key) {
-        return Err((StatusCode::INTERNAL_SERVER_ERROR, format!("Açar faylı yazıla bilmədi: {}", e)));
-    }
-
-    #[cfg(target_os = "windows")]
+    let logs = match ssh::execute_server_command(
+        &state.db,
+        &state.executor,
+        &server,
+        &final_script,
+        std::time::Duration::from_secs(60),
+    )
+    .await
     {
-        let identity = std::env::var("USERNAME").unwrap_or_else(|_| "Administrator".to_string());
-        let _ = std::process::Command::new("icacls").args(&[&temp_key_path, "/inheritance:r"]).output();
-        let _ = std::process::Command::new("icacls").args(&[&temp_key_path, "/grant:r", &format!("{}:F", identity)]).output();
-    }
-
-    #[cfg(not(target_os = "windows"))]
-    {
-        let _ = std::process::Command::new("chmod").args(&["600", &temp_key_path]).output();
-    }
-
-    let ssh_bin = if cfg!(target_os = "windows") { "C:\\Windows\\System32\\OpenSSH\\ssh.exe" } else { "ssh" };
-
-    let run_future = async {
-        if server.ip == "local" || server.ip == "127.0.0.1" {
-            let local_cmd = final_script.replace("sudo ", "");
-            tokio::process::Command::new("sh")
-                .arg("-c")
-                .arg(&local_cmd)
-                .output()
-                .await
-        } else {
-            tokio::process::Command::new(ssh_bin)
-                .args(&[
-                    "-o", "StrictHostKeyChecking=no",
-                    "-o", "UserKnownHostsFile=/dev/null",
-                    "-o", "BatchMode=yes",
-                    "-o", "ConnectTimeout=10",
-                    "-i", &temp_key_path,
-                    &format!("{}@{}", server.ssh_user, server.ip),
-                    &final_script
-                ])
-                .output()
-                .await
-        }
-    };
-
-    let output_res = tokio::time::timeout(std::time::Duration::from_secs(60), run_future).await;
-    let _ = std::fs::remove_file(&temp_key_path);
-
-    let logs = match output_res {
-        Ok(Ok(out)) => {
-            let stdout = String::from_utf8_lossy(&out.stdout).to_string();
-            let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+        Ok((_code, stdout, stderr)) => {
             if stderr.is_empty() { stdout } else { format!("{}\n{}", stdout, stderr) }
         }
-        Ok(Err(e)) => format!("[XƏTA] SSH əmri icra edilərkən xəta baş verdi: {}", e),
-        Err(_) => "[XƏTA] Təmizləmə əməliyyatı 60 saniyə ərzində cavab vermədi (Timeout).".to_string(),
+        Err(e) => format!("[XƏTA] Təmizləmə əməliyyatı xətası: {}", e),
     };
 
     add_activity_log_pro(
@@ -1030,7 +840,8 @@ pub async fn clean_server(
 }
 
 pub async fn generate_rsa_keypair() -> Result<Json<serde_json::Value>, (StatusCode, String)> {
-    let (private_key, public_key) = ssh::generate_rsa_keypair_content()
+    let (private_key, public_key) = ssh::generate_rsa_keypair_content_async()
+        .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
 
     Ok(Json(serde_json::json!({
@@ -1049,42 +860,6 @@ pub async fn setup_server(
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
         .ok_or((StatusCode::NOT_FOUND, "Server not found".to_string()))?;
-
-    let temp_key_path = std::env::temp_dir().join(format!("temp_setup_key_{}.key", uuid::Uuid::new_v4())).to_string_lossy().into_owned();
-    
-    let key_content = if let Some(ref kid) = server.ssh_key_id {
-        let db_key: Option<(String,)> = sqlx::query_as("SELECT private_key FROM ssh_keys WHERE id = ?")
-            .bind(kid)
-            .fetch_optional(&state.db)
-            .await
-            .unwrap_or_default();
-        db_key.map(|r| r.0).unwrap_or_else(|| server.ssh_key.clone())
-    } else {
-        server.ssh_key.clone()
-    };
-
-    let key_content = if key_content.contains("BEGIN ") {
-        key_content
-    } else {
-        std::fs::read_to_string(key_content.trim()).unwrap_or_else(|_| server.ssh_key.clone())
-    };
-
-    let normalized_key = key_content.replace("\r\n", "\n").replace('\r', "\n").trim().to_string() + "\n";
-    if let Err(e) = std::fs::write(&temp_key_path, &normalized_key) {
-        return Err((StatusCode::INTERNAL_SERVER_ERROR, format!("Failed to write key: {}", e)));
-    }
-
-    #[cfg(target_os = "windows")]
-    {
-        let identity = std::env::var("USERNAME").unwrap_or_else(|_| "Administrator".to_string());
-        let _ = std::process::Command::new("icacls").args(&[&temp_key_path, "/inheritance:r"]).output();
-        let _ = std::process::Command::new("icacls").args(&[&temp_key_path, "/grant:r", &format!("{}:F", identity)]).output();
-    }
-
-    #[cfg(not(target_os = "windows"))]
-    {
-        let _ = std::process::Command::new("chmod").args(&["600", &temp_key_path]).output();
-    }
 
     let cmd = "
         if [ ! -f /swapfile ]; then
@@ -1117,37 +892,20 @@ pub async fn setup_server(
         echo 'Setup Complete';
     ";
 
-    let output = if server.ip == "local" || server.ip == "127.0.0.1" {
-        let local_cmd = cmd.replace("sudo ", "");
-        tokio::process::Command::new("sh")
-            .arg("-c")
-            .arg(&local_cmd)
-            .output()
-            .await
+    let (code, _out, err) = ssh::execute_server_command(
+        &state.db,
+        &state.executor,
+        &server,
+        cmd,
+        std::time::Duration::from_secs(120),
+    )
+    .await
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("Failed to execute setup: {}", e)))?;
+
+    if code == 0 {
+        Ok(Json(true))
     } else {
-        tokio::process::Command::new("ssh")
-            .args(&[
-                "-o", "StrictHostKeyChecking=no",
-                "-o", "ConnectTimeout=10",
-                "-o", "ServerAliveInterval=3",
-                "-o", "ServerAliveCountMax=2",
-                "-i", &temp_key_path,
-                &format!("{}@{}", server.ssh_user, server.ip),
-                cmd
-            ])
-            .output()
-            .await
-    };
-
-    let _ = std::fs::remove_file(&temp_key_path);
-
-    match output {
-        Ok(out) if out.status.success() => Ok(Json(true)),
-        Ok(out) => Err((
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("SSH command failed: {}", String::from_utf8_lossy(&out.stderr)),
-        )),
-        Err(e) => Err((StatusCode::INTERNAL_SERVER_ERROR, format!("Failed to execute ssh: {}", e))),
+        Err((StatusCode::INTERNAL_SERVER_ERROR, format!("SSH command failed: {}", err)))
     }
 }
 
@@ -1174,93 +932,41 @@ pub async fn get_server_used_ports(
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
         .ok_or((StatusCode::NOT_FOUND, "Server tapılmadı".to_string()))?;
 
-    let temp_key_path = std::env::temp_dir().join(format!("temp_ports_key_{}.key", uuid::Uuid::new_v4())).to_string_lossy().into_owned();
-    let key_content = if let Some(ref kid) = server.ssh_key_id {
-        let db_key: Option<(String,)> = sqlx::query_as("SELECT private_key FROM ssh_keys WHERE id = ?")
-            .bind(kid)
-            .fetch_optional(&state.db)
-            .await
-            .unwrap_or_default();
-        db_key.map(|r| r.0).unwrap_or_else(|| server.ssh_key.clone())
-    } else {
-        server.ssh_key.clone()
-    };
-
-    let key_content = if key_content.contains("BEGIN ") {
-        key_content
-    } else {
-        std::fs::read_to_string(key_content.trim()).unwrap_or_else(|_| server.ssh_key.clone())
-    };
-
-    let normalized_key = key_content.replace("\r\n", "\n").replace('\r', "\n").trim().to_string() + "\n";
-    let _ = std::fs::write(&temp_key_path, &normalized_key);
-
-    #[cfg(target_os = "windows")]
-    {
-        let identity = std::env::var("USERNAME").unwrap_or_else(|_| "Administrator".to_string());
-        let _ = std::process::Command::new("icacls").args(&[&temp_key_path, "/inheritance:r"]).output();
-        let _ = std::process::Command::new("icacls").args(&[&temp_key_path, "/grant:r", &format!("{}:F", identity)]).output();
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        let _ = std::process::Command::new("chmod").args(&["600", &temp_key_path]).output();
-    }
-
     let cmd = "sudo docker ps --format '{{.Names}}\t{{.Ports}}' 2>/dev/null || docker ps --format '{{.Names}}\t{{.Ports}}'";
-
-    let output = if server.ip == "local" || server.ip == "127.0.0.1" {
-        tokio::process::Command::new("sh")
-            .arg("-c")
-            .arg(cmd.replace("sudo ", ""))
-            .output()
-            .await
-    } else {
-        let ssh_bin = if cfg!(target_os = "windows") { "C:\\Windows\\System32\\OpenSSH\\ssh.exe" } else { "ssh" };
-        tokio::process::Command::new(ssh_bin)
-            .args(&[
-                "-o", "StrictHostKeyChecking=no",
-                "-o", "UserKnownHostsFile=/dev/null",
-                "-o", "BatchMode=yes",
-                "-o", "ConnectTimeout=5",
-                "-i", &temp_key_path,
-                &format!("{}@{}", server.ssh_user, server.ip),
-                cmd,
-            ])
-            .output()
-            .await
-    };
-
-    let _ = std::fs::remove_file(&temp_key_path);
+    let output_res = ssh::execute_server_command(
+        &state.db,
+        &state.executor,
+        &server,
+        cmd,
+        std::time::Duration::from_secs(10),
+    )
+    .await;
 
     let mut ports: Vec<PortInfo> = Vec::new();
     let mut occupied_set = std::collections::HashSet::new();
 
-    if let Ok(out) = output {
-        if out.status.success() {
-            let text = String::from_utf8_lossy(&out.stdout);
-            for line in text.lines() {
-                let trimmed = line.trim();
-                if trimmed.is_empty() {
-                    continue;
-                }
-                let parts: Vec<&str> = trimmed.split('\t').collect();
-                let container_name = parts[0].trim();
-                let ports_str = if parts.len() > 1 { parts[1] } else { "" };
-                
-                // Parse ports like 0.0.0.0:8081->8081/tcp
-                for segment in ports_str.split(',') {
-                    if let Some(arrow_idx) = segment.find("->") {
-                        let host_part = &segment[..arrow_idx];
-                        if let Some(colon_idx) = host_part.rfind(':') {
-                            let port_str = &host_part[colon_idx + 1..].trim();
-                            if let Ok(port_num) = port_str.parse::<u16>() {
-                                if !occupied_set.contains(&port_num) {
-                                    occupied_set.insert(port_num);
-                                    ports.push(PortInfo {
-                                        port: port_num,
-                                        name: container_name.to_string(),
-                                    });
-                                }
+    if let Ok((0, text, _err)) = output_res {
+        for line in text.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let parts: Vec<&str> = trimmed.split('\t').collect();
+            let container_name = parts[0].trim();
+            let ports_str = if parts.len() > 1 { parts[1] } else { "" };
+
+            for segment in ports_str.split(',') {
+                if let Some(arrow_idx) = segment.find("->") {
+                    let host_part = &segment[..arrow_idx];
+                    if let Some(colon_idx) = host_part.rfind(':') {
+                        let port_str = &host_part[colon_idx + 1..].trim();
+                        if let Ok(port_num) = port_str.parse::<u16>() {
+                            if !occupied_set.contains(&port_num) {
+                                occupied_set.insert(port_num);
+                                ports.push(PortInfo {
+                                    port: port_num,
+                                    name: container_name.to_string(),
+                                });
                             }
                         }
                     }
@@ -1269,7 +975,6 @@ pub async fn get_server_used_ports(
         }
     }
 
-    // Determine suggested free port starting from 8080
     let mut candidate: u16 = 8080;
     while candidate < 9999 {
         if !occupied_set.contains(&candidate) {
@@ -1282,5 +987,262 @@ pub async fn get_server_used_ports(
         ports,
         suggested_port: candidate,
     }))
+}
+
+pub async fn get_server_host_key(
+    State(state): State<AppState>,
+    AxumPath(server_id): AxumPath<String>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let server = sqlx::query_as::<_, Server>("SELECT * FROM servers WHERE id = ?")
+        .bind(&server_id)
+        .fetch_optional(&state.db)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .ok_or((StatusCode::NOT_FOUND, "Server tapılmadı".to_string()))?;
+
+    let rec = sqlx::query_as::<_, ServerHostKeyRecord>(
+        "SELECT COALESCE(host_key_status, 'unverified') as host_key_status, \
+         host_key_algorithm, host_key_fingerprint, host_key_public, \
+         CAST(host_key_trusted_at AS TEXT) as host_key_trusted_at, \
+         CAST(host_key_last_seen_at AS TEXT) as host_key_last_seen_at, \
+         host_key_mismatch_fingerprint, host_key_mismatch_algorithm, host_key_mismatch_public \
+         FROM servers WHERE id = ?"
+    )
+    .bind(&server_id)
+    .fetch_one(&state.db)
+    .await
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+    Ok(Json(serde_json::json!({
+        "server_id": server.id,
+        "ip": server.ip,
+        "is_local": ssh::is_local_server(&server),
+        "host_key_status": rec.host_key_status,
+        "algorithm": rec.host_key_algorithm,
+        "fingerprint": rec.host_key_fingerprint,
+        "trusted_at": rec.host_key_trusted_at,
+        "last_seen_at": rec.host_key_last_seen_at,
+        "mismatch_fingerprint": rec.host_key_mismatch_fingerprint,
+        "mismatch_algorithm": rec.host_key_mismatch_algorithm
+    })))
+}
+
+pub async fn probe_server_host_key_handler(
+    State(state): State<AppState>,
+    AxumPath(server_id): AxumPath<String>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let server = sqlx::query_as::<_, Server>("SELECT * FROM servers WHERE id = ?")
+        .bind(&server_id)
+        .fetch_optional(&state.db)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .ok_or((StatusCode::NOT_FOUND, "Server tapılmadı".to_string()))?;
+
+    if ssh::is_local_server(&server) {
+        return Ok(Json(serde_json::json!({
+            "is_local": true,
+            "host_key_status": "local",
+            "message": "Yerli server (local) üçün SSH host açarı tələb olunmur."
+        })));
+    }
+
+    let rec = sqlx::query_as::<_, ServerHostKeyRecord>(
+        "SELECT COALESCE(host_key_status, 'unverified') as host_key_status, \
+         host_key_algorithm, host_key_fingerprint, host_key_public, \
+         CAST(host_key_trusted_at AS TEXT) as host_key_trusted_at, \
+         CAST(host_key_last_seen_at AS TEXT) as host_key_last_seen_at, \
+         host_key_mismatch_fingerprint, host_key_mismatch_algorithm, host_key_mismatch_public \
+         FROM servers WHERE id = ?"
+    )
+    .bind(&server_id)
+    .fetch_one(&state.db)
+    .await
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+    let probed = ssh::probe_server_host_key(&server.ip, std::time::Duration::from_secs(8))
+        .await
+        .map_err(|e| (StatusCode::BAD_GATEWAY, e))?;
+
+    // QAYDA: ssh-keyscan TƏKBAŞINA heç vaxt serveri 'trusted' ETMİR!
+    let (effective_status, changed) = if rec.host_key_status == "trusted" {
+        if let Some(ref saved_fp) = rec.host_key_fingerprint {
+            if saved_fp != &probed.fingerprint {
+                let _ = sqlx::query(
+                    "UPDATE servers SET host_key_status = 'mismatch', host_key_mismatch_fingerprint = ?, host_key_mismatch_algorithm = ?, host_key_mismatch_public = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?"
+                )
+                .bind(&probed.fingerprint)
+                .bind(&probed.algorithm)
+                .bind(&probed.public_key)
+                .bind(&server_id)
+                .execute(&state.db)
+                .await;
+                add_activity_log_pro(
+                    &state.db,
+                    &format!(
+                        "TƏHLÜKƏSİZLİK: '{}' ({}) serverinin açarı dəyişib! Köhnə: {}, Yeni: {}",
+                        server.name, server.ip, saved_fp, probed.fingerprint
+                    ),
+                    "error",
+                    Some("Security"),
+                    Some(&server.ip),
+                    None,
+                    None,
+                )
+                .await;
+                ("mismatch".to_string(), true)
+            } else {
+                ("trusted".to_string(), false)
+            }
+        } else {
+            (rec.host_key_status.clone(), false)
+        }
+    } else if rec.host_key_status == "mismatch" {
+        let _ = sqlx::query(
+            "UPDATE servers SET host_key_mismatch_fingerprint = ?, host_key_mismatch_algorithm = ?, host_key_mismatch_public = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?"
+        )
+        .bind(&probed.fingerprint)
+        .bind(&probed.algorithm)
+        .bind(&probed.public_key)
+        .bind(&server_id)
+        .execute(&state.db)
+        .await;
+        ("mismatch".to_string(), true)
+    } else {
+        ("unverified".to_string(), false)
+    };
+
+    Ok(Json(serde_json::json!({
+        "server_id": server.id,
+        "ip": server.ip,
+        "host_key_status": effective_status,
+        "key_changed": changed,
+        "probed": probed,
+        "saved_fingerprint": rec.host_key_fingerprint,
+        "requires_user_confirmation": effective_status != "trusted"
+    })))
+}
+
+async fn save_trusted_host_key_internal(
+    state: &AppState,
+    server: &Server,
+    input: TrustHostKeyInput,
+    allow_retrust: bool,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    if ssh::is_local_server(server) {
+        return Err((StatusCode::BAD_REQUEST, "Lokal server üçün SSH host açarı təsdiqi tələb olunmur".to_string()));
+    }
+
+    let (alg, computed_fp, normalized_pub) = ssh::compute_openssh_sha256_fingerprint(&input.public_key)
+        .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+
+    if computed_fp != input.fingerprint.trim() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            format!("Fingerprint uyğun gəlmir (hesablanan: {}, göndərilən: {})", computed_fp, input.fingerprint.trim()),
+        ));
+    }
+
+    let rec = sqlx::query_as::<_, ServerHostKeyRecord>(
+        "SELECT COALESCE(host_key_status, 'unverified') as host_key_status, \
+         host_key_algorithm, host_key_fingerprint, host_key_public, \
+         CAST(host_key_trusted_at AS TEXT) as host_key_trusted_at, \
+         CAST(host_key_last_seen_at AS TEXT) as host_key_last_seen_at, \
+         host_key_mismatch_fingerprint, host_key_mismatch_algorithm, host_key_mismatch_public \
+         FROM servers WHERE id = ?"
+    )
+    .bind(&server.id)
+    .fetch_one(&state.db)
+    .await
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+    if !allow_retrust {
+        if rec.host_key_status == "mismatch" {
+            return Err((
+                StatusCode::CONFLICT,
+                "Serverin açarı dəyişib (mismatch). Yenidən etibara almaq üçün ayrıca re-trust əməliyyatı tələb olunur.".to_string(),
+            ));
+        }
+        if rec.host_key_status == "trusted" {
+            if let Some(ref existing_fp) = rec.host_key_fingerprint {
+                if existing_fp != &computed_fp {
+                    return Err((
+                        StatusCode::CONFLICT,
+                        format!("Serverdə artıq başqa etibarlı açar ({}) saxlanılıb. Dəyişdirmək üçün re-trust istifadə edin.", existing_fp),
+                    ));
+                }
+            }
+        }
+    }
+
+    sqlx::query(
+        "UPDATE servers SET \
+         host_key_status = 'trusted', \
+         host_key_algorithm = ?, \
+         host_key_fingerprint = ?, \
+         host_key_public = ?, \
+         host_key_trusted_at = CURRENT_TIMESTAMP, \
+         host_key_last_seen_at = CURRENT_TIMESTAMP, \
+         host_key_mismatch_fingerprint = NULL, \
+         host_key_mismatch_algorithm = NULL, \
+         host_key_mismatch_public = NULL, \
+         updated_at = CURRENT_TIMESTAMP \
+         WHERE id = ?"
+    )
+    .bind(&alg)
+    .bind(&computed_fp)
+    .bind(&normalized_pub)
+    .bind(&server.id)
+    .execute(&state.db)
+    .await
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+    let action_label = if allow_retrust { "yenidən etibara alındı (re-trust)" } else { "etibara alındı" };
+    add_activity_log_pro(
+        &state.db,
+        &format!("'{}' ({}) serverinin SSH host açarı {} ({}: {}).", server.name, server.ip, action_label, alg, computed_fp),
+        "success",
+        Some("Security"),
+        Some(&server.ip),
+        None,
+        None,
+    )
+    .await;
+
+    Ok(Json(serde_json::json!({
+        "success": true,
+        "host_key_status": "trusted",
+        "algorithm": alg,
+        "fingerprint": computed_fp
+    })))
+}
+
+pub async fn trust_server_host_key_handler(
+    State(state): State<AppState>,
+    AxumPath(server_id): AxumPath<String>,
+    Json(input): Json<TrustHostKeyInput>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let server = sqlx::query_as::<_, Server>("SELECT * FROM servers WHERE id = ?")
+        .bind(&server_id)
+        .fetch_optional(&state.db)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .ok_or((StatusCode::NOT_FOUND, "Server tapılmadı".to_string()))?;
+
+    save_trusted_host_key_internal(&state, &server, input, false).await
+}
+
+pub async fn retrust_server_host_key_handler(
+    State(state): State<AppState>,
+    AxumPath(server_id): AxumPath<String>,
+    Json(input): Json<TrustHostKeyInput>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let server = sqlx::query_as::<_, Server>("SELECT * FROM servers WHERE id = ?")
+        .bind(&server_id)
+        .fetch_optional(&state.db)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .ok_or((StatusCode::NOT_FOUND, "Server tapılmadı".to_string()))?;
+
+    save_trusted_host_key_internal(&state, &server, input, true).await
 }
 

@@ -4,27 +4,37 @@ use sqlx::{
 };
 use std::fs::File;
 use std::path::Path;
-use std::str::FromStr;
 use std::time::Duration;
 use uuid::Uuid;
 
-pub async fn init_db() -> Result<SqlitePool, sqlx::Error> {
-    let db_path = if Path::new("/.dockerenv").exists() || (cfg!(target_family = "unix") && Path::new("/app/data").exists()) {
-        let db_dir = "/app/data";
-        std::fs::create_dir_all(db_dir).ok();
-        format!("{}/masterdeploy.db", db_dir)
+pub(crate) fn database_path() -> std::path::PathBuf {
+    if let Ok(url) = std::env::var("DATABASE_URL") {
+        url.into()
+    } else if Path::new("/.dockerenv").exists() || (cfg!(target_family = "unix") && Path::new("/app/data").exists()) {
+        "/app/data/masterdeploy.db".into()
     } else {
-        "masterdeploy.db".to_string()
-    };
+        "masterdeploy.db".into()
+    }
+}
 
+pub async fn init_db() -> Result<SqlitePool, sqlx::Error> {
+    let path = database_path();
+    if let Some(parent) = path.parent().filter(|parent| *parent == Path::new("/app/data")) {
+        std::fs::create_dir_all(parent).ok();
+    }
+    init_db_at(&path).await
+}
+
+pub async fn init_db_at(db_path: &Path) -> Result<SqlitePool, sqlx::Error> {
     // Create db file if it does not exist
-    if !Path::new(&db_path).exists() {
-        File::create(&db_path).ok();
+    if !db_path.exists() {
+        File::create(db_path).ok();
     }
 
-    let connect_options = SqliteConnectOptions::from_str(&format!("sqlite://{}", db_path))?
+    let connect_options = SqliteConnectOptions::new()
+        .filename(db_path)
         .create_if_missing(true)
-        .journal_mode(SqliteJournalMode::Delete)
+        .journal_mode(SqliteJournalMode::Wal)
         .synchronous(SqliteSynchronous::Normal)
         .busy_timeout(Duration::from_secs(30));
 
@@ -59,65 +69,28 @@ pub async fn init_db() -> Result<SqlitePool, sqlx::Error> {
         );"
     ).execute(&pool).await;
 
-    let _ = sqlx::query(
-        "CREATE TABLE IF NOT EXISTS tunnels (
-            id TEXT PRIMARY KEY,
-            server_id TEXT NOT NULL REFERENCES servers(id) ON DELETE CASCADE,
-            name TEXT NOT NULL,
-            tunnel_type TEXT NOT NULL DEFAULT 'dedicated',
-            public_url TEXT,
-            status TEXT NOT NULL DEFAULT 'stopped',
-            last_error TEXT,
-            created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-            updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-            UNIQUE(server_id, name)
-        );"
-    ).execute(&pool).await;
-
-    let _ = sqlx::query(
-        "CREATE TABLE IF NOT EXISTS tunnel_routes (
-            id TEXT PRIMARY KEY,
-            tunnel_id TEXT NOT NULL REFERENCES tunnels(id) ON DELETE CASCADE,
-            app_id TEXT NOT NULL REFERENCES applications(id) ON DELETE CASCADE,
-            target_port INTEGER NOT NULL,
-            route_path TEXT NOT NULL DEFAULT '/',
-            created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-            UNIQUE(tunnel_id, app_id)
-        );"
-    ).execute(&pool).await;
-
-    let _ = sqlx::query(
-        "CREATE TABLE IF NOT EXISTS tunnel_link_history (
-            id TEXT PRIMARY KEY,
-            app_id TEXT NOT NULL REFERENCES applications(id) ON DELETE CASCADE,
-            app_name TEXT NOT NULL,
-            tunnel_id TEXT,
-            previous_url TEXT,
-            new_url TEXT NOT NULL,
-            status TEXT NOT NULL DEFAULT 'active',
-            assigned_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-            expired_at DATETIME
-        );"
-    ).execute(&pool).await;
-
-    let _ = sqlx::query("CREATE INDEX IF NOT EXISTS idx_tunnel_history_app ON tunnel_link_history(app_id)").execute(&pool).await;
-    let _ = sqlx::query("CREATE INDEX IF NOT EXISTS idx_tunnel_history_assigned ON tunnel_link_history(assigned_at DESC)").execute(&pool).await;
+    // 1.2 Server host-key təhlükəsizlik sütunlarının fallback əlavə olunması (köhnə qeydlər üçün)
+    let _ = sqlx::query("ALTER TABLE servers ADD COLUMN host_key_status TEXT NOT NULL DEFAULT 'unverified'").execute(&pool).await;
+    let _ = sqlx::query("ALTER TABLE servers ADD COLUMN host_key_algorithm TEXT").execute(&pool).await;
+    let _ = sqlx::query("ALTER TABLE servers ADD COLUMN host_key_fingerprint TEXT").execute(&pool).await;
+    let _ = sqlx::query("ALTER TABLE servers ADD COLUMN host_key_public TEXT").execute(&pool).await;
+    let _ = sqlx::query("ALTER TABLE servers ADD COLUMN host_key_trusted_at DATETIME").execute(&pool).await;
+    let _ = sqlx::query("ALTER TABLE servers ADD COLUMN host_key_last_seen_at DATETIME").execute(&pool).await;
+    let _ = sqlx::query("ALTER TABLE servers ADD COLUMN host_key_mismatch_fingerprint TEXT").execute(&pool).await;
+    let _ = sqlx::query("ALTER TABLE servers ADD COLUMN host_key_mismatch_algorithm TEXT").execute(&pool).await;
+    let _ = sqlx::query("ALTER TABLE servers ADD COLUMN host_key_mismatch_public TEXT").execute(&pool).await;
+    let _ = sqlx::query("UPDATE servers SET host_key_status = 'local' WHERE lower(trim(ip)) = 'local'").execute(&pool).await;
+    let _ = sqlx::query("UPDATE servers SET host_key_status = 'unverified' WHERE lower(trim(ip)) != 'local' AND (host_key_status IS NULL OR host_key_status = '' OR host_key_status = 'local')").execute(&pool).await;
 
     let _ = sqlx::query("ALTER TABLE applications ADD COLUMN tunnel_id TEXT").execute(&pool).await;
     let _ = sqlx::query("ALTER TABLE applications ADD COLUMN backup_cloudflare_url TEXT").execute(&pool).await;
     let _ = sqlx::query("ALTER TABLE applications ADD COLUMN backup_tunnel_id TEXT").execute(&pool).await;
-    let _ = sqlx::query("ALTER TABLE tunnel_link_history ADD COLUMN link_type TEXT DEFAULT 'primary'").execute(&pool).await;
-
-    // Mövcud aktiv cloudflare_url-ləri ilkin tarixçə kimi qeyd edirik
-    let _ = sqlx::query(
-        "INSERT INTO tunnel_link_history (id, app_id, app_name, tunnel_id, link_type, previous_url, new_url, status, assigned_at) \
-         SELECT lower(hex(randomblob(16))), a.id, a.name, a.tunnel_id, 'primary', NULL, a.cloudflare_url, 'active', a.created_at \
-         FROM applications a \
-         WHERE a.cloudflare_url IS NOT NULL AND a.cloudflare_url != '' \
-         AND NOT EXISTS (SELECT 1 FROM tunnel_link_history h WHERE h.app_id = a.id)"
-    ).execute(&pool).await;
-
-    println!("[INFO] 🌐 'server_plugins', 'tunnels', 'tunnel_routes', 'tunnel_link_history' sxemləri təsdiqləndi.");
+    let _ = sqlx::query("ALTER TABLE applications ADD COLUMN current_deployment_id TEXT").execute(&pool).await;
+    let _ = sqlx::query("ALTER TABLE applications ADD COLUMN deploy_generation INTEGER DEFAULT 0").execute(&pool).await;
+    let _ = sqlx::query("ALTER TABLE applications ADD COLUMN runtime_status TEXT").execute(&pool).await;
+    let _ = sqlx::query("ALTER TABLE applications ADD COLUMN runtime_checked_at DATETIME").execute(&pool).await;
+    let _ = sqlx::query("ALTER TABLE applications ADD COLUMN runtime_error TEXT").execute(&pool).await;
+    let _ = sqlx::query("ALTER TABLE applications ADD COLUMN runtime_latency_ms INTEGER").execute(&pool).await;
 
     // PostgreSQL layihə bazalarının qeydiyyat cədvəli
     let _ = sqlx::query(
@@ -138,68 +111,6 @@ pub async fn init_db() -> Result<SqlitePool, sqlx::Error> {
     let _ = sqlx::query("CREATE INDEX IF NOT EXISTS idx_postgres_db_server ON postgres_databases(server_id)").execute(&pool).await;
     let _ = sqlx::query("CREATE INDEX IF NOT EXISTS idx_activity_logs_created_at ON activity_logs(created_at DESC)").execute(&pool).await;
 
-    // Avtomatik sinxronizasiya: cloudflare_url olan amma tunnel_id olmayan tətbiqləri tünellər cədvəlinə daxil edirik
-    if let Ok(unlinked_apps) = sqlx::query_as::<_, (String, String, String, i64, String)>(
-        "SELECT id, name, server_id, port, cloudflare_url FROM applications WHERE cloudflare_url IS NOT NULL AND (tunnel_id IS NULL OR tunnel_id = '')"
-    )
-    .fetch_all(&pool)
-    .await {
-        for (a_id, a_name, s_id, port, cf_url) in unlinked_apps {
-            let tunnel_name = format!("Tunel-{} (Dedicated)", a_name);
-            let existing_tid: Option<String> = match sqlx::query_as::<_, (String,)>(
-                "SELECT id FROM tunnels WHERE server_id = ? AND name = ?"
-            )
-            .bind(&s_id)
-            .bind(&tunnel_name)
-            .fetch_optional(&pool)
-            .await {
-                Ok(Some((tid,))) => {
-                    let _ = sqlx::query("UPDATE tunnels SET public_url = ?, status = 'active' WHERE id = ?")
-                        .bind(&cf_url)
-                        .bind(&tid)
-                        .execute(&pool)
-                        .await;
-                    Some(tid)
-                }
-                _ => None,
-            };
-
-            let tid = match existing_tid {
-                Some(t) => t,
-                None => {
-                    let new_id = Uuid::new_v4().to_string();
-                    let _ = sqlx::query(
-                        "INSERT INTO tunnels (id, server_id, name, tunnel_type, public_url, status) VALUES (?, ?, ?, 'dedicated', ?, 'active')"
-                    )
-                    .bind(&new_id)
-                    .bind(&s_id)
-                    .bind(&tunnel_name)
-                    .bind(&cf_url)
-                    .execute(&pool)
-                    .await;
-                    new_id
-                }
-            };
-
-            let route_id = Uuid::new_v4().to_string();
-            let _ = sqlx::query(
-                "INSERT INTO tunnel_routes (id, tunnel_id, app_id, target_port, route_path) VALUES (?, ?, ?, ?, '/') \
-                 ON CONFLICT(tunnel_id, app_id) DO UPDATE SET target_port = excluded.target_port"
-            )
-            .bind(&route_id)
-            .bind(&tid)
-            .bind(&a_id)
-            .bind(port)
-            .execute(&pool)
-            .await;
-
-            let _ = sqlx::query("UPDATE applications SET tunnel_id = ? WHERE id = ?")
-                .bind(&tid)
-                .bind(&a_id)
-                .execute(&pool)
-                .await;
-        }
-    }
 
 
     // 2. Data Migration: Migrate existing ssh keys from servers.ssh_key to ssh_keys table
@@ -240,7 +151,7 @@ pub async fn init_db() -> Result<SqlitePool, sqlx::Error> {
     if let Ok(row_count) = sqlx::query_scalar::<_, i32>("SELECT COUNT(*) FROM servers").fetch_one(&pool).await {
         if row_count == 0 {
             let local_id = "local-server-id";
-            let _ = sqlx::query("INSERT INTO servers (id, name, ip, ssh_user, ssh_key) VALUES (?, 'Local Host', 'local', 'local', 'local')")
+            let _ = sqlx::query("INSERT INTO servers (id, name, ip, ssh_user, ssh_key, host_key_status) VALUES (?, 'Local Host', 'local', 'local', 'local', 'local')")
                 .bind(local_id)
                 .execute(&pool)
                 .await;
@@ -283,10 +194,282 @@ pub async fn init_db() -> Result<SqlitePool, sqlx::Error> {
     let _ = sqlx::query("INSERT OR IGNORE INTO settings (key, value) VALUES ('bg_autodeploy_enabled', '1')").execute(&pool).await;
     let _ = sqlx::query("INSERT OR IGNORE INTO settings (key, value) VALUES ('bg_autoclean_enabled', '1')").execute(&pool).await;
     let _ = sqlx::query("INSERT OR IGNORE INTO settings (key, value) VALUES ('bg_autoclean_days', '30')").execute(&pool).await;
-    let _ = sqlx::query("INSERT OR IGNORE INTO settings (key, value) VALUES ('bg_tunnel_watchdog_enabled', '1')").execute(&pool).await;
-    let _ = sqlx::query("INSERT OR IGNORE INTO settings (key, value) VALUES ('bg_tunnel_watchdog_interval', '2')").execute(&pool).await;
+
+    // 5. Index-lər: Deployments cədvəli üzrə sürətli axtarış və kilidlənmənin qarşısının alınması
+    let _ = sqlx::query("ALTER TABLE deployments ADD COLUMN finished_at DATETIME").execute(&pool).await;
+    let _ = sqlx::query("ALTER TABLE deployments ADD COLUMN log_bytes INTEGER").execute(&pool).await;
+    let _ = sqlx::query("ALTER TABLE deployments ADD COLUMN log_revision INTEGER DEFAULT 1").execute(&pool).await;
+    let _ = sqlx::query("UPDATE deployments SET log_bytes = COALESCE(LENGTH(CAST(logs AS BLOB)), 0) WHERE log_bytes IS NULL").execute(&pool).await;
+    let _ = sqlx::query("UPDATE deployments SET log_revision = 1 WHERE log_revision IS NULL").execute(&pool).await;
+    let _ = sqlx::query("UPDATE deployments SET finished_at = created_at WHERE finished_at IS NULL AND status IN ('success', 'failed', 'stopped')").execute(&pool).await;
+    let _ = sqlx::query("CREATE INDEX IF NOT EXISTS idx_deployments_app_status ON deployments (application_id, status)").execute(&pool).await;
+    let _ = sqlx::query("CREATE INDEX IF NOT EXISTS idx_deployments_app_created ON deployments (application_id, created_at DESC)").execute(&pool).await;
+    let _ = sqlx::query("CREATE INDEX IF NOT EXISTS idx_deployments_summary ON deployments (application_id, created_at DESC, id, status, finished_at)").execute(&pool).await;
+    let _ = sqlx::query(
+        "CREATE TRIGGER IF NOT EXISTS trg_deployments_log_bytes_ins
+         AFTER INSERT ON deployments
+         WHEN NEW.log_bytes IS NULL OR NEW.log_revision IS NULL
+         BEGIN
+             UPDATE deployments
+             SET log_bytes = COALESCE(NEW.log_bytes, LENGTH(CAST(NEW.logs AS BLOB)), 0),
+                 log_revision = COALESCE(NEW.log_revision, 1)
+             WHERE id = NEW.id;
+         END;"
+    ).execute(&pool).await;
+    let _ = sqlx::query("DROP TRIGGER IF EXISTS trg_deployments_log_bytes_upd").execute(&pool).await;
+    let _ = sqlx::query(
+        "CREATE TRIGGER trg_deployments_log_bytes_upd
+         AFTER UPDATE OF logs ON deployments
+         WHEN NEW.log_bytes IS OLD.log_bytes
+         BEGIN
+             UPDATE deployments
+             SET log_bytes = COALESCE(LENGTH(CAST(NEW.logs AS BLOB)), 0)
+             WHERE id = NEW.id;
+         END;"
+    ).execute(&pool).await;
+    let _ = sqlx::query("DROP TRIGGER IF EXISTS trg_deployments_log_rev_upd").execute(&pool).await;
+    let _ = sqlx::query(
+        "CREATE TRIGGER trg_deployments_log_rev_upd
+         AFTER UPDATE OF logs ON deployments
+         WHEN COALESCE(NEW.log_revision, 1) = COALESCE(OLD.log_revision, 1)
+              AND CAST(COALESCE(NEW.logs, '') AS BLOB) != CAST(COALESCE(OLD.logs, '') AS BLOB)
+              AND SUBSTR(CAST(COALESCE(NEW.logs, '') AS BLOB), 1, LENGTH(CAST(COALESCE(OLD.logs, '') AS BLOB))) != CAST(COALESCE(OLD.logs, '') AS BLOB)
+         BEGIN
+             UPDATE deployments
+             SET log_revision = COALESCE(OLD.log_revision, 1) + 1
+             WHERE id = NEW.id;
+         END;"
+    ).execute(&pool).await;
 
     Ok(pool)
 }
 
 
+
+
+/// RAII-guard for atomic SQLite write transactions using `BEGIN IMMEDIATE`.
+///
+/// Properties:
+/// 1. Issues `BEGIN IMMEDIATE` to immediately acquire a reserved write lock, preventing
+///    read-to-write upgrade deadlocks (SQLITE_BUSY) under concurrent writes.
+/// 2. If dropped without calling `commit()`, it detaches the connection from the pool.
+///    Closing the detached SQLite handle automatically aborts/rolls back the pending transaction
+///    at the C-library level, ensuring that an uncommitted transaction is NEVER returned to the pool!
+/// 3. Provides explicit `.rollback().await` for orderly rollback inside async error handlers.
+pub struct ImmediateTx {
+    conn: Option<sqlx::pool::PoolConnection<sqlx::Sqlite>>,
+    committed: bool,
+}
+
+impl ImmediateTx {
+    pub async fn begin(pool: &SqlitePool) -> Result<Self, String> {
+        let mut conn = pool.acquire().await.map_err(|e| format!("DB acquire error: {}", e))?;
+        sqlx::query("BEGIN IMMEDIATE")
+            .execute(&mut *conn)
+            .await
+            .map_err(|e| format!("DB transaction error: {}", e))?;
+        Ok(Self {
+            conn: Some(conn),
+            committed: false,
+        })
+    }
+
+    pub fn conn(&mut self) -> &mut sqlx::SqliteConnection {
+        self.conn.as_mut().expect("ImmediateTx connection is missing")
+    }
+
+    pub async fn commit(mut self) -> Result<(), String> {
+        if let Some(mut conn) = self.conn.take() {
+            sqlx::query("COMMIT")
+                .execute(&mut *conn)
+                .await
+                .map_err(|e| format!("Transaction commit failed: {}", e))?;
+            self.committed = true;
+        }
+        Ok(())
+    }
+
+    pub async fn rollback(mut self) -> Result<(), String> {
+        if !self.committed {
+            if let Some(mut conn) = self.conn.take() {
+                let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
+                self.committed = true;
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Drop for ImmediateTx {
+    fn drop(&mut self) {
+        if !self.committed {
+            if let Some(conn) = self.conn.take() {
+                // Detach so this uncommitted connection is NOT returned to the pool!
+                // Dropping the detached raw SqliteConnection closes sqlite3 handle,
+                // which automatically rolls back any pending transaction in SQLite!
+                let raw = conn.detach();
+                drop(raw);
+            }
+        }
+    }
+}
+
+
+/// Safely performs an atomic online backup of an active SQLite WAL database.
+///
+/// Uses SQLite's `VACUUM INTO 'destination'` command, which:
+/// 1. Flushes and integrates all uncheckpointed WAL frames into the destination file.
+/// 2. Performs atomic point-in-time snapshot without acquiring exclusive locks on the source DB.
+/// 3. Defragments pages and produces a 100% clean, independent database copy.
+pub async fn backup_database(pool: &SqlitePool, destination_path: &str) -> Result<(), String> {
+    let dest_trim = destination_path.trim();
+    if dest_trim.is_empty() {
+        return Err("Destination backup path cannot be empty".to_string());
+    }
+
+    let dest_path = std::path::Path::new(dest_trim);
+    let parent_dir = dest_path.parent().unwrap_or_else(|| std::path::Path::new("."));
+    if !parent_dir.exists() {
+        let _ = std::fs::create_dir_all(parent_dir);
+    }
+
+    // 1. Generate unique temporary backup file path
+    let temp_backup_path = format!("{}.tmp.{}", dest_trim, uuid::Uuid::new_v4().simple());
+    if std::path::Path::new(&temp_backup_path).exists() {
+        let _ = std::fs::remove_file(&temp_backup_path);
+    }
+
+    // 2. Perform VACUUM INTO the temporary file
+    let clean_temp_path = temp_backup_path.replace('\'', "''");
+    let vacuum_query = format!("VACUUM INTO '{}'", clean_temp_path);
+
+    if let Err(e) = sqlx::query(&vacuum_query).execute(pool).await {
+        let _ = std::fs::remove_file(&temp_backup_path);
+        return Err(format!("SQLite WAL atomic backup failed: {}", e));
+    }
+
+    // 3. Verify the temporary backup database integrity (closing handle on ALL exit paths)
+    let verify_res: Result<(), String> = async {
+        use std::str::FromStr;
+        use sqlx::Connection;
+
+        let verify_conn = format!("sqlite:{}?mode=ro", temp_backup_path);
+        let verify_opts = sqlx::sqlite::SqliteConnectOptions::from_str(&verify_conn)
+            .map_err(|e| format!("Invalid connection options: {}", e))?
+            .busy_timeout(std::time::Duration::from_secs(5));
+
+        let mut conn = sqlx::SqliteConnection::connect_with(&verify_opts)
+            .await
+            .map_err(|e| format!("Failed to connect for verification: {}", e))?;
+
+        let check_res: Result<(String,), sqlx::Error> = sqlx::query_as("PRAGMA integrity_check")
+            .fetch_one(&mut conn)
+            .await;
+
+        // Ensure connection is explicitly closed on ALL paths before continuing
+        let close_res = conn.close().await;
+
+        if let Err(e) = close_res {
+            return Err(format!("Failed to close verification connection cleanly: {}", e));
+        }
+
+        match check_res {
+            Ok((status,)) if status == "ok" => Ok(()),
+            Ok((status,)) => Err(format!("PRAGMA integrity_check failed with status: {}", status)),
+            Err(e) => Err(format!("Failed to query PRAGMA integrity_check: {}", e)),
+        }
+    }.await;
+
+    if let Err(e) = verify_res {
+        let _ = std::fs::remove_file(&temp_backup_path);
+        return Err(format!("Backup verification failed: {}", e));
+    }
+
+    // 4. Safely replace previous backup only after success
+    #[cfg(windows)]
+    {
+        let old_backup_path = format!("{}.old.{}", dest_trim, uuid::Uuid::new_v4().simple());
+        let dest_exists = dest_path.exists();
+        if dest_exists {
+            // Stage existing backup with retry
+            let mut staged = false;
+            let mut stage_err = None;
+            for attempt in 0..10 {
+                match std::fs::rename(dest_path, &old_backup_path) {
+                    Ok(_) => {
+                        staged = true;
+                        break;
+                    }
+                    Err(e) => {
+                        stage_err = Some(e);
+                        tokio::time::sleep(std::time::Duration::from_millis(20 * (attempt + 1))).await;
+                    }
+                }
+            }
+            if !staged {
+                let _ = std::fs::remove_file(&temp_backup_path);
+                return Err(format!("Failed to stage existing backup file: {}", stage_err.unwrap()));
+            }
+        }
+
+        // Activate new backup with retry
+        let mut activated = false;
+        let mut act_err = None;
+        for attempt in 0..15 {
+            match std::fs::rename(&temp_backup_path, dest_path) {
+                Ok(_) => {
+                    activated = true;
+                    break;
+                }
+                Err(e) => {
+                    act_err = Some(e);
+                    tokio::time::sleep(std::time::Duration::from_millis(25 * (attempt + 1))).await;
+                }
+            }
+        }
+
+        if !activated {
+            // Rollback: restore previous backup if it existed
+            if dest_exists {
+                let mut restored = false;
+                let mut restore_err = None;
+                for attempt in 0..10 {
+                    match std::fs::rename(&old_backup_path, dest_path) {
+                        Ok(_) => {
+                            restored = true;
+                            break;
+                        }
+                        Err(e) => {
+                            restore_err = Some(e);
+                            tokio::time::sleep(std::time::Duration::from_millis(20 * (attempt + 1))).await;
+                        }
+                    }
+                }
+                if !restored {
+                    let _ = std::fs::remove_file(&temp_backup_path);
+                    return Err(format!(
+                        "CRITICAL: Failed to activate new backup ({}) AND rollback failed to restore previous backup ({})! Old backup preserved at: {}",
+                        act_err.unwrap(),
+                        restore_err.unwrap(),
+                        old_backup_path
+                    ));
+                }
+            }
+            let _ = std::fs::remove_file(&temp_backup_path);
+            return Err(format!("Failed to activate new backup file: {}", act_err.unwrap()));
+        }
+
+        // Success: cleanup staged old backup
+        if dest_exists {
+            let _ = std::fs::remove_file(&old_backup_path);
+        }
+    }
+
+    #[cfg(not(windows))]
+    {
+        std::fs::rename(&temp_backup_path, dest_path)
+            .map_err(|e| format!("Failed to atomically replace backup: {}", e))?;
+    }
+
+    Ok(())
+}

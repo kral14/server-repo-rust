@@ -1,0 +1,19 @@
+[Unit]
+Description=MasterGateway HTTPS publisher
+After=docker.service
+Requires=docker.service
+[Service]
+Type=simple
+WorkingDirectory=/data/mdpublic
+Environment=MD_PUBLIC_SUFFIX=152-70-30-102.sslip.io
+ExecStart=/usr/bin/python3 -B /data/mdpublic/controller.py
+Restart=always
+RestartSec=5
+UMask=0077
+NoNewPrivileges=true
+ProtectHome=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/data/mdpublic/report /data/mdhttps/public-routes /data/mdhttps/tunnels
+[Install]
+WantedBy=multi-user.target
