@@ -260,24 +260,48 @@ async function pollNewVersion(targetVersion) {
     const cd = document.getElementById('update-countdown');
     const bar = document.getElementById('progress-bar');
     let attempts = 0;
-    
+
     const pollInterval = setInterval(async () => {
         if(!mdCanPoll())return;
         attempts++;
         if (cd) cd.textContent = `Yoxlanış cəhdi ${attempts} (Yeni versiya gözlənilir)...`;
-        
+
+        try {
+            const stRes = await fetch('/api/system/update/status?t=' + Date.now(), { cache: 'no-store' });
+            if (stRes.ok) {
+                const st = await stRes.json();
+                if (st.mode === 'host_updater' && st.target_version && st.target_version.replace(/^v/, '') === targetVersion) {
+                    if (st.message && cd) cd.textContent = st.message;
+                    if (st.state === 'rolled_back' || st.state === 'failed') {
+                        clearInterval(pollInterval);
+                        document.getElementById('update-overlay')?.remove();
+                        showInfoCard('❌ Keçid Baş tutmadı', st.state === 'rolled_back' ? 'Avtomatik Rollback İcra Edildi' : 'Yeniləmə Xətası', st.message || 'Yeniləmə uğursuz oldu.');
+                        return;
+                    }
+                    if (st.step === 'pulling' && bar) bar.style.width = '40%';
+                    else if (st.step === 'backing_up' && bar) bar.style.width = '60%';
+                    else if (st.step === 'replacing' && bar) bar.style.width = '75%';
+                    else if (st.step === 'validating' && bar) bar.style.width = '90%';
+                }
+            }
+        } catch (e) { }
+
         try {
             const res = await fetch('/api/version?t=' + Date.now());
             if (res.ok) {
                 const data = await res.json();
                 const currentVer = data.version || '';
-                if (currentVer.includes(targetVersion) || attempts > 15) {
+                if (currentVer.includes(targetVersion)) {
                     if (bar) bar.style.width = '100%';
                     if (cd) cd.textContent = 'Yeni versiya aktivdir! Səhifə yenilənir...';
                     clearInterval(pollInterval);
                     setTimeout(() => {
                         window.location.href = window.location.pathname + '?t=' + Date.now();
                     }, 800);
+                } else if (attempts > 60) {
+                    clearInterval(pollInterval);
+                    document.getElementById('update-overlay')?.remove();
+                    showInfoCard('❌ Keçid Baş tutmadı', 'Yeniləmə Timeout', 'Yeni versiya vaxtında aktivləşmədi. Yenidən yoxlayın.');
                 }
             }
         } catch (e) {

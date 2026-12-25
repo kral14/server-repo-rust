@@ -1,0 +1,17 @@
+[Unit]
+Description=MasterDeploy scoped host updater (no raw docker.sock in web container)
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=simple
+EnvironmentFile=/etc/mdupdate.env
+ExecStart=/usr/bin/python3 -B /data/mdupdate/updater.py
+Restart=always
+RestartSec=3
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=false
+
+[Install]
+WantedBy=multi-user.target

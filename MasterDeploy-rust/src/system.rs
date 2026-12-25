@@ -15,6 +15,7 @@ pub fn router() -> Router<AppState> {
         .route("/changelog", get(get_changelog))
         .route("/docs", get(get_docs))
         .route("/update", post(trigger_system_update))
+        .route("/update/status", get(get_system_update_status))
         .route("/local-ssh-key", get(get_local_ssh_key))
         .route("/backups", get(crate::backups::list).post(crate::backups::create))
 }
@@ -533,6 +534,88 @@ pub fn build_updater_script(current_image_id: &str, host_port: &str, image: &str
     }
 }
 
+pub const HOST_UPDATER_SOCKET: &str = "/run/mdupdate/control.sock";
+pub const HOST_UPDATER_STATUS: &str = "/run/mdupdate/status.json";
+
+pub fn is_strict_semver_tag(version: &str) -> bool {
+    let Some(rest) = version.strip_prefix('v') else {
+        return false;
+    };
+    let mut parts = rest.split('.');
+    let (Some(a), Some(b), Some(c), None) = (parts.next(), parts.next(), parts.next(), parts.next()) else {
+        return false;
+    };
+    !a.is_empty()
+        && !b.is_empty()
+        && !c.is_empty()
+        && a.bytes().all(|x| x.is_ascii_digit())
+        && b.bytes().all(|x| x.is_ascii_digit())
+        && c.bytes().all(|x| x.is_ascii_digit())
+}
+
+#[cfg(unix)]
+pub async fn send_host_updater_request(
+    sock_path: &str,
+    payload: &serde_json::Value,
+) -> Result<(u16, serde_json::Value), String> {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::UnixStream;
+
+    let stream = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        UnixStream::connect(sock_path),
+    )
+    .await
+    .map_err(|_| "Host updater socket bağlantısı timeout verdi.".to_string())?
+    .map_err(|e| format!("Host updater socket bağlantısı qurulmadı: {}", e))?;
+
+    let (reader, mut writer) = stream.into_split();
+    let line = serde_json::to_string(payload).map_err(|e| e.to_string())? + "\n";
+    writer
+        .write_all(line.as_bytes())
+        .await
+        .map_err(|e| format!("Host updater yazma xətası: {}", e))?;
+    writer.flush().await.map_err(|e| e.to_string())?;
+
+    let mut buf = String::new();
+    tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        BufReader::new(reader).read_line(&mut buf),
+    )
+    .await
+    .map_err(|_| "Host updater cavabı timeout verdi.".to_string())?
+    .map_err(|e| format!("Host updater oxuma xətası: {}", e))?;
+
+    let parsed: serde_json::Value =
+        serde_json::from_str(buf.trim()).map_err(|e| format!("Host updater JSON xətası: {}", e))?;
+    let code = parsed["http_status"].as_u64().unwrap_or(502) as u16;
+    Ok((code, parsed["body"].clone()))
+}
+
+#[cfg(not(unix))]
+pub async fn send_host_updater_request(
+    _sock_path: &str,
+    _payload: &serde_json::Value,
+) -> Result<(u16, serde_json::Value), String> {
+    Err("Host updater Unix socket yalnız Linux üzərində dəstəklənir.".to_string())
+}
+
+pub async fn get_system_update_status() -> Json<serde_json::Value> {
+    if let Ok(text) = tokio::fs::read_to_string(HOST_UPDATER_STATUS).await {
+        if let Ok(mut val) = serde_json::from_str::<serde_json::Value>(&text) {
+            if let Some(obj) = val.as_object_mut() {
+                obj.insert("mode".to_string(), serde_json::json!("host_updater"));
+            }
+            return Json(val);
+        }
+    }
+    Json(serde_json::json!({
+        "mode": if std::path::Path::new(HOST_UPDATER_SOCKET).exists() { "host_updater" } else { "direct" },
+        "state": "idle",
+        "step": "idle"
+    }))
+}
+
 pub async fn trigger_system_update(
     State(state): State<AppState>,
     Json(payload): Json<UpdatePayload>
@@ -541,6 +624,41 @@ pub async fn trigger_system_update(
     if let Err(e) = crate::utils::validate_version_tag(&version) {
         return Err((StatusCode::BAD_REQUEST, format!("Yolverilməz versiya formatı: {}", e)));
     }
+
+    if std::path::Path::new(HOST_UPDATER_SOCKET).exists() {
+        if !is_strict_semver_tag(&version) {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                "Host updater yalnız vX.Y.Z versiya formatını qəbul edir.".to_string(),
+            ));
+        }
+        let secret = std::env::var("MD_UPDATE_SECRET").unwrap_or_default();
+        if secret.trim().is_empty() {
+            return Err((
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Host updater autentikasiya açarı (MD_UPDATE_SECRET) təyin edilməyib.".to_string(),
+            ));
+        }
+        let req = serde_json::json!({
+            "action": "update",
+            "version": version,
+            "auth": secret.trim(),
+        });
+        let (code, body) = send_host_updater_request(HOST_UPDATER_SOCKET, &req)
+            .await
+            .map_err(|e| (StatusCode::BAD_GATEWAY, e))?;
+        let status = StatusCode::from_u16(code).unwrap_or(StatusCode::BAD_GATEWAY);
+        if status.is_success() {
+            return Ok(status);
+        }
+        let err_msg = body["error"]
+            .as_str()
+            .or_else(|| body["message"].as_str())
+            .unwrap_or("Host updater sorğunu rədd etdi.")
+            .to_string();
+        return Err((status, err_msg));
+    }
+
     let image = format!("ghcr.io/kral14/server-repo-rust:{}", version);
     
     let token_row: Option<(String,)> = sqlx::query_as("SELECT value FROM settings WHERE key = 'github_token'")
@@ -784,5 +902,49 @@ mod tests {
         let script = build_updater_script("sha256:abc", "3000", "ghcr.io/kral14/server-repo-rust:v1.0.188");
         assert!(script.contains("-v /data/masterdeploy:/app/data"));
         assert!(script.contains("docker rmi -f sha256:abc"));
+    }
+
+    #[test]
+    fn test_strict_semver_tag_validation() {
+        assert!(is_strict_semver_tag("v1.0.192"));
+        assert!(!is_strict_semver_tag("latest"));
+        assert!(!is_strict_semver_tag("1.0.192"));
+        assert!(!is_strict_semver_tag("v1.0.192-beta"));
+        assert!(!is_strict_semver_tag("v1.0.192;id"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn test_host_updater_unix_socket_roundtrip() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        use tokio::net::UnixListener;
+
+        let sock_path = format!("/tmp/md_test_upd_{}.sock", uuid::Uuid::new_v4());
+        let _ = std::fs::remove_file(&sock_path);
+        let listener = UnixListener::bind(&sock_path).unwrap();
+
+        let srv = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let (r, mut w) = stream.into_split();
+            let mut line = String::new();
+            BufReader::new(r).read_line(&mut line).await.unwrap();
+            let v: serde_json::Value = serde_json::from_str(line.trim()).unwrap();
+            let code = if v["auth"] == "ok-secret" && v["version"] == "v1.0.192" { 202 } else { 401 };
+            let resp = serde_json::json!({"http_status": code, "body": {"accepted": code == 202}});
+            w.write_all((resp.to_string() + "\n").as_bytes()).await.unwrap();
+            w.flush().await.unwrap();
+        });
+
+        let (code, body) = send_host_updater_request(
+            &sock_path,
+            &serde_json::json!({"action": "update", "version": "v1.0.192", "auth": "ok-secret"}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(code, 202);
+        assert_eq!(body["accepted"], true);
+
+        let _ = srv.await;
+        let _ = std::fs::remove_file(&sock_path);
     }
 }
