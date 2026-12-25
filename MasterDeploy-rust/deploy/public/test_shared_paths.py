@@ -1,7 +1,7 @@
 """Run with python -B deploy/public/test_shared_paths.py and Docker."""
 import subprocess, uuid, pathlib, funnel
 def test_paths():
-    template=pathlib.Path(__file__).with_name('site.template').read_text()
+    template=pathlib.Path(__file__).with_name('site.template').read_text(encoding='utf-8')
     host='test.example.ts.net:8443'
     sites=[]
     locations=[]

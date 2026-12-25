@@ -58,7 +58,10 @@ async function showProjectLinks(id) {
         if(busy||!dialog.open)return;
         busy=true;clearTimeout(timer);
         try {
-            if(payload) {
+            if(typeof payload==='string') {
+                message.textContent='Yoxlama növbəyə salınır…';
+                await gatewayRequest('/public'+payload,{method:'POST'});
+            } else if(payload) {
                 body.inert=true;
                 message.textContent='MasterGateway linki hazırlayır…';
                 await gatewayRequest('/public',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
@@ -88,7 +91,10 @@ async function showProjectLinks(id) {
                     action(section,'Linki kopyala',b=>copyGatewayUrl(url,b),true);
                 }
                 add(section,'p',state?.message||'Link hazırlanır…');
-                if(!state||state.pending)pending=true;
+                if(state?.last_ok_at)add(section,'p','Son uğurlu cavab: '+state.last_ok_at);
+                if(state?.checked_at)add(section,'p','Son əl ilə yoxlama: '+state.checked_at);
+                action(section,'İndi yoxla',()=>refresh('/'+route.slug+'/check'));
+                if(!state||state.pending||state.check_pending)pending=true;
             }
             function offer(slug,description,button) {
                 const section=add(body,'section','');
@@ -218,11 +224,16 @@ async function mountPublicGateway(box, appId) {
             heading.append(title);
             const state=document.createElement('span');
             state.className='gw-state';
-            state.dataset.kind=ready&&!r.pending?'active':(!live||!r||r.pending?'pending':'error');
+            const effectiveStatus=r?.route_status||r?.main;
+            const isOk=effectiveStatus && (String(effectiveStatus).startsWith('2')||String(effectiveStatus).startsWith('3'));
+            const isIdle=!r || r.status_source==='idle' || (!effectiveStatus || effectiveStatus==='—');
+            const isDegradedBackup=r?.served_by==='backup';
+            state.dataset.kind=ready&&!r.pending?((isIdle||isDegradedBackup)?'pending':(isOk?'active':'error')):(!live||!r||r.pending?'pending':'error');
             state.textContent=live?(r?.message||'Növbədədir…'):'Status köhnəlib';
             heading.append(state);
-            if(!r||r.pending)pending=true;
+            if(!r||r.pending||r.check_pending)pending=true;
             if(ready)actions.append(button('Linki kopyala',e=>copyGatewayUrl(ready,e.currentTarget)));
+            actions.append(button('İndi yoxla',()=>refresh('/'+route.slug+'/check',{method:'POST'})));
             const meta=document.createElement('div');
             meta.className='gw-meta';
             const item=text=>{
@@ -232,8 +243,13 @@ async function mountPublicGateway(box, appId) {
             };
             item((names.get(route.primary_id)||'Tapılmadı')+(route.backup_id?' → '+(names.get(route.backup_id)||'Tapılmadı'):''));
             if(r){
-                item('Əsas · '+r.main);
-                if(route.backup_id)item('Ehtiyat · '+r.backup);
+                if(r.route_status)item('Marşrut · '+r.route_status);
+                item('Əsas · '+(r.main||'—'));
+                if(route.backup_id)item('Ehtiyat · '+(r.backup||'—'));
+                if(r.served_by==='backup')item('Xidmət verən · Ehtiyat');
+                if(r.last_ok_at)item('Son uğurlu · '+r.last_ok_at);
+                if(r.checked_at)item('Son yoxlama · '+r.checked_at);
+                if(r.check_pending)item('Yoxlama növbədədir…');
                 item('Son nümunə · '+(r.count??0)+' sorğu · '+(r.bytes??0)+' bayt');
                 const details=document.createElement('details');
                 details.open=expanded.has(route.slug);

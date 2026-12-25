@@ -38,6 +38,7 @@ fn valid(p: &Publication) -> bool {
 }
 pub async fn init(pool: &sqlx::SqlitePool) -> Result<(), Error> {
     sqlx::query("CREATE TABLE IF NOT EXISTS gateway_public(slug TEXT PRIMARY KEY,primary_id TEXT NOT NULL,backup_id TEXT,health TEXT NOT NULL,revision TEXT NOT NULL)").execute(pool).await.map_err(db_error)?;
+    sqlx::query("CREATE TABLE IF NOT EXISTS gateway_public_checks(slug TEXT PRIMARY KEY,requested_at INTEGER NOT NULL)").execute(pool).await.map_err(db_error)?;
     Ok(())
 }
 async fn projects(s: &AppState) -> Result<Vec<(String, String)>, Error> {
@@ -104,11 +105,47 @@ pub async fn stop(
 ) -> Result<StatusCode, Error> {
     require_enabled(&s.db).await?;
     sqlx::query("DELETE FROM gateway_public WHERE slug=?")
-        .bind(slug)
+        .bind(&slug)
         .execute(&s.db)
         .await
         .map_err(db_error)?;
+    let _ = sqlx::query("DELETE FROM gateway_public_checks WHERE slug=?")
+        .bind(&slug)
+        .execute(&s.db)
+        .await;
     Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn check_now(
+    State(s): State<AppState>,
+    Path(slug): Path<String>,
+) -> Result<StatusCode, Error> {
+    require_enabled(&s.db).await?;
+    let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM gateway_public WHERE slug=?)")
+        .bind(&slug)
+        .fetch_one(&s.db)
+        .await
+        .map_err(db_error)?;
+    if !exists {
+        return Err((StatusCode::NOT_FOUND, "Ünvan tapılmadı."));
+    }
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as i64;
+    sqlx::query(
+        "INSERT INTO gateway_public_checks(slug, requested_at) VALUES(?, ?) \
+         ON CONFLICT(slug) DO UPDATE SET requested_at = CASE \
+             WHEN excluded.requested_at > gateway_public_checks.requested_at THEN excluded.requested_at \
+             ELSE gateway_public_checks.requested_at + 1 \
+         END",
+    )
+    .bind(&slug)
+    .bind(now_ms)
+    .execute(&s.db)
+    .await
+    .map_err(db_error)?;
+    Ok(StatusCode::ACCEPTED)
 }
 pub async fn gate(
     State(s): State<AppState>,
@@ -142,4 +179,69 @@ fn public_validation() {
     p.health = "/".into();
     p.backup_id = Some("1".into());
     assert!(!valid(&p));
+}
+
+#[tokio::test]
+async fn public_check_now_is_project_scoped_and_monotonic() {
+    use sqlx::sqlite::SqlitePoolOptions;
+
+    let pool = SqlitePoolOptions::new()
+        .connect("sqlite::memory:")
+        .await
+        .unwrap();
+    sqlx::query("CREATE TABLE plugins(id TEXT PRIMARY KEY, installed INTEGER NOT NULL)")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO plugins VALUES('mastergateway', 1)")
+        .execute(&pool)
+        .await
+        .unwrap();
+    init(&pool).await.unwrap();
+    sqlx::query("INSERT INTO gateway_public VALUES('app-a','p1',NULL,'/','rev-a')")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO gateway_public VALUES('app-b','p2',NULL,'/','rev-b')")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let state = AppState::new(pool.clone());
+
+    let missing = check_now(State(state.clone()), Path("no-such".into())).await;
+    assert_eq!(missing.unwrap_err().0, StatusCode::NOT_FOUND);
+
+    let first = check_now(State(state.clone()), Path("app-a".into()))
+        .await
+        .unwrap();
+    assert_eq!(first, StatusCode::ACCEPTED);
+
+    let rows: Vec<(String, i64)> =
+        sqlx::query_as("SELECT slug, requested_at FROM gateway_public_checks ORDER BY slug")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].0, "app-a");
+    let first_ts = rows[0].1;
+
+    check_now(State(state.clone()), Path("app-a".into()))
+        .await
+        .unwrap();
+    let second_ts: i64 =
+        sqlx::query_scalar("SELECT requested_at FROM gateway_public_checks WHERE slug='app-a'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(second_ts > first_ts);
+
+    let del = stop(State(state), Path("app-a".into())).await.unwrap();
+    assert_eq!(del, StatusCode::NO_CONTENT);
+    let left: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM gateway_public_checks WHERE slug='app-a'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(left, 0);
 }

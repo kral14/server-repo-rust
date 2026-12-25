@@ -13,7 +13,8 @@ class FunnelTests(unittest.TestCase):
         slots=funnel.slots(name,config)
         self.assertEqual(slots,{443:name,8443:name+':8443',10000:name+':10000'})
         for port,host in slots.items():
-            site=funnel.render(Path(__file__).with_name('site.template').read_text(),port,host)
+            site=funnel.render(Path(__file__).with_name('site.template').read_text(encoding='utf-8'),port,host)
+            self.assertIn(f'access_log /dev/stdout md_funnel_{port};',site)
             self.assertIn('listen 127.0.0.1:'+str(funnel.PORTS[port])+';',site)
             self.assertIn('auth_request /_md_check;',site)
             self.assertNotIn('listen 443 ssl',site)

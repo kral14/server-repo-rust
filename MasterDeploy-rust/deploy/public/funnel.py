@@ -38,6 +38,8 @@ def render(text,port,public):
     if public != (dns if port==443 else f'{dns}:{port}'):raise ValueError('port mismatch')
     prefix=text[:text.index('    listen 443 ssl;')]
     tail=text[text.index('    access_log '):]
+    tail=tail.replace('access_log /dev/stdout md_public_v2;',f'access_log /dev/stdout md_funnel_{port};')
+    tail=tail.replace('access_log /dev/stdout md_public;',f'access_log /dev/stdout md_funnel_{port};')
     tail=tail.replace('proxy_set_header Host $host;',f'proxy_set_header Host {public};')
     tail=tail.replace('proxy_set_header X-Forwarded-Host $host;',f'proxy_set_header X-Forwarded-Host {public};')
     return prefix+f"""    listen 127.0.0.1:{PORTS[port]};
@@ -53,6 +55,8 @@ def path_site(text, public, slug, revision, locations):
     base='/p/'+name
     sock='unix:/tmp/md-path-'+revision+'.sock'
     site=render(text,8443,public).replace('listen 127.0.0.1:19444;',f'listen {sock};')
+    site=site.replace('access_log /dev/stdout md_funnel_8443;', 'access_log /dev/stdout md_paths;')
+    site=site.replace('access_log /dev/stdout md_public_v2;', 'access_log /dev/stdout md_paths;')
     site=site.replace('access_log /dev/stdout md_public;', 'access_log /dev/stdout md_paths;')
     site=site.replace('server_name '+public.split(':')[0]+';', 'server_name '+slug+';')
     locations.append(f"""
@@ -79,7 +83,7 @@ def path_server(public,locations):
     dns=public.split(':')[0]
     if not re.fullmatch(r'[a-z0-9-]+\.[a-z0-9-]+\.ts\.net:8443',public):
         raise ValueError('path host')
-    return """log_format md_paths 'MDPUB $server_name $time_iso8601 $status $body_bytes_sent $request_time';
+    return """log_format md_paths 'MDPUB2 $server_name $time_iso8601 $status $body_bytes_sent $request_time "$upstream_addr" "$upstream_status"';
 server {
     listen 127.0.0.1:19444;
     absolute_redirect off;

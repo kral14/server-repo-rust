@@ -46,6 +46,7 @@ pub fn router() -> Router<AppState> {
         .route("/", get(list).post(add))
         .route("/public",get(public::list).post(public::publish))
         .route("/public/:slug",axum::routing::delete(public::stop))
+        .route("/public/:slug/check",axum::routing::post(public::check_now))
         .route("/demo", get(demo::status).post(demo::change))
         .route("/:port", axum::routing::delete(remove))
 }

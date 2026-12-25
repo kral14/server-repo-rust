@@ -12,7 +12,8 @@ server {
     ssl_certificate /etc/letsencrypt/live/@HOST@/fullchain.pem;
     ssl_certificate_key /etc/letsencrypt/live/@HOST@/privkey.pem;
     ssl_protocols TLSv1.2 TLSv1.3;
-    access_log /dev/stdout md_public;
+    access_log /dev/stdout md_public_v2;
+    recursive_error_pages on;
     add_header X-Content-Type-Options nosniff always;
     add_header Referrer-Policy strict-origin-when-cross-origin always;
     location = /_md_check {
@@ -41,9 +42,11 @@ server {
         proxy_set_header Connection $md_connection;
         proxy_connect_timeout 2s;
         proxy_read_timeout 60s;
+        proxy_intercept_errors on;
         proxy_next_upstream error timeout http_502 http_503 http_504;
         proxy_next_upstream_tries 2;
         proxy_pass http://gw_@ID@;
+        error_page 502 503 504 =503 @md_unavailable;
         if ($request_method !~ ^(GET|HEAD)$) { return 418; }
         error_page 418 = @write;
     }
@@ -61,7 +64,15 @@ server {
         proxy_set_header X-Forwarded-Host $host;
         proxy_connect_timeout 2s;
         proxy_read_timeout 60s;
+        proxy_intercept_errors on;
         proxy_next_upstream off;
         proxy_pass http://write_@ID@;
+        error_page 502 503 504 =503 @md_unavailable;
+    }
+    location @md_unavailable {
+        internal;
+        default_type "text/html; charset=utf-8";
+        add_header Cache-Control "no-store" always;
+        return 503 "<!doctype html><html lang='az'><meta charset='utf-8'><title>Xidmət əlçatan deyil (503)</title><body style='font-family:sans-serif;background:#0f172a;color:#e2e8f0;padding:48px;text-align:center'><h1>503 · Xidmət müvəqqəti əlçatan deyil</h1><p>Bu ünvan üçün hazırda işləyən əsas və ya ehtiyat server tapılmadı. Bir az sonra yenidən cəhd edin.</p></body></html>";
     }
 }
