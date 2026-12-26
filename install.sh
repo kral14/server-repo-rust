@@ -117,7 +117,8 @@ if [ ! -f /etc/mdupdate.env ]; then
     chmod 600 /etc/mdupdate.env
 fi
 systemctl daemon-reload
-systemctl enable --now mdupdate.service
+systemctl enable mdupdate.service
+systemctl restart mdupdate.service
 
 echo "======================================"
 echo "[SETUP] MasterDeploy işə salınır..."

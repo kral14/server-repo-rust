@@ -9,26 +9,68 @@ use serde_json::{json, Value};
 
 pub fn router() -> Router<AppState> {
     Router::new()
-        .route(
-            "/api/plugins/wireguard/status",
-            get(|| async { call(json!({"op":"status"})).await }),
-        )
+        .route("/api/plugins/wireguard/status", get(status))
         .route("/api/plugins/wireguard/control", post(control))
 }
 
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "lowercase", deny_unknown_fields)]
 enum Action {
-    Install,
+    Install {
+        #[serde(default)]
+        endpoint: Option<std::net::Ipv4Addr>,
+    },
     Stop,
-    Add { name: String },
-    Revoke { id: u8 },
+    Add {
+        name: String,
+    },
+    Revoke {
+        id: u8,
+    },
 }
 
 type Response = Result<Json<Value>, (StatusCode, &'static str)>;
+async fn host(action: &str, endpoint: Option<std::net::Ipv4Addr>) -> Value {
+    let missing =
+        json!({"state":"missing_helper","message":"VM-də mdupdate.service köməkçisini yeniləyin."});
+    let secret = std::env::var("MD_UPDATE_SECRET").unwrap_or_default();
+    if secret.trim().is_empty() {
+        return missing;
+    }
+    let mut req = json!({"action":action,"auth":secret.trim()});
+    if let Some(ip) = endpoint {
+        req["endpoint"] = json!(ip);
+    }
+    match crate::system::send_host_updater_request(crate::system::HOST_UPDATER_SOCKET, &req).await {
+        Ok((200 | 202, body)) => body,
+        Ok((409, _)) => json!({"state":"busy"}),
+        _ => missing,
+    }
+}
+async fn status() -> Response {
+    match call(json!({"op":"status"})).await {
+        Err((StatusCode::SERVICE_UNAVAILABLE, _)) => Ok(Json(host("wireguard_status", None).await)),
+        other => other,
+    }
+}
 async fn control(Json(action): Json<Action>) -> Response {
     let data = match action {
-        Action::Install => json!({"op":"install"}),
+        Action::Install { endpoint } => match call(json!({"op":"install"})).await {
+            Err((StatusCode::SERVICE_UNAVAILABLE, _)) => {
+                let ip = endpoint
+                    .ok_or((StatusCode::BAD_REQUEST, "Serverin IPv4 ünvanını daxil edin"))?;
+                let res = host("wireguard_install", Some(ip)).await;
+                return if res["state"] == "installing" {
+                    Ok(Json(res))
+                } else {
+                    Err((
+                        StatusCode::CONFLICT,
+                        "Quraşdırma başlamadı. Host köməkçisini yoxlayın.",
+                    ))
+                };
+            }
+            result => return result,
+        },
         Action::Stop => json!({"op":"stop"}),
         Action::Add { name } => json!({"op":"add","name":name}),
         Action::Revoke { id } => json!({"op":"revoke","id":id}),
@@ -77,6 +119,9 @@ async fn call(_: Value) -> Response {
 }
 #[test]
 fn control_only_accepts_known_operations() {
+    assert!(serde_json::from_str::<Action>(r#"{"op":"install","endpoint":"192.0.2.4"}"#).is_ok());
+    assert!(serde_json::from_str::<Action>(r#"{"op":"install","endpoint":"bad"}"#).is_err());
+    assert!(serde_json::from_str::<Action>(r#"{"op":"install","image":"other"}"#).is_err());
     assert!(serde_json::from_str::<Action>(r#"{"op":"add","name":"phone"}"#).is_ok());
     assert!(serde_json::from_str::<Action>(r#"{"op":"add","name":"phone","ip":"other"}"#).is_err());
     assert!(serde_json::from_str::<Action>(r#"{"op":"status"}"#).is_err());

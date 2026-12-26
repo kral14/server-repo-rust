@@ -8,6 +8,7 @@ function mountWireGuard(container) {
             <button id="wg-toggle" class="btn btn-primary" style="margin-left:auto" hidden></button>
         </div>
         <p style="color:var(--text-secondary);margin:8px 0">Şəxsi VPN · Yalnız MasterDeploy panelinə giriş</p>
+        <label id="wg-setup" hidden>Server IPv4 <input id="wg-ip" placeholder="Server IPv4" maxlength="15"> · UDP 51820</label>
         <div id="wg-body" hidden>
             <p id="wg-address"></p>
             <form style="display:flex;gap:8px;flex-wrap:wrap;margin:12px 0">
@@ -24,6 +25,9 @@ function mountWireGuard(container) {
     const el = s => card.querySelector(s);
     const toggle = el('#wg-toggle');
     const journal = el('pre');
+    const setup=el('#wg-setup'),ip=el('#wg-ip');
+    if (/^[0-9.]+$/.test(location.hostname)) ip.value=location.hostname;
+    el('#wg-state').after(el('#wg-refresh'));
     let busy = false;
     async function api(data) {
         const res = await fetch('/api/plugins/wireguard/' + (data ? 'control' : 'status'),
@@ -56,15 +60,44 @@ function mountWireGuard(container) {
                 el('details').open=true;
                 journal.textContent+='\nSorğu icra olunur…';
                 const result=await api(data);
+                if(result.state==='installing'){
+                    el('#wg-state').textContent='Quraşdırılır…';
+                    toggle.hidden=setup.hidden=true;
+                    setTimeout(()=>{if(card.isConnected)update();},2000);
+                    return;
+                }
                 if(data.op==='add') {present(result);el('form').reset();}
             }
             const status=await api();
             if (!card.isConnected) return;
+            setup.hidden=true;
+            if(status.state){
+                el('#wg-body').hidden=true;
+                const running=status.state==='installing';
+                const missing=status.state==='missing_helper';
+                el('#wg-state').textContent=running?'Quraşdırılır…':missing?'Host yenilənməlidir':status.state==='failed'?'Quraşdırma alınmadı':'Quraşdırılmayıb';
+                journal.textContent=status.message||'';
+                if(missing){
+                    el('details').open=true;
+                    journal.textContent+='\nSSH terminalında bir dəfə icra edin (mövcud mdupdate.service üçün):\n'+
+                        'sudo sh -ec \'test -f /data/mdupdate/updater.py && test -f /etc/mdupdate.env || exit 1; docker run --rm --network none --entrypoint cat "$(docker inspect -f "{{.Image}}" masterdeploy)" /opt/mdupdate/updater.py > /data/mdupdate/updater.new; python3 -m py_compile /data/mdupdate/updater.new; cp /data/mdupdate/updater.py /data/mdupdate/updater.bak; chmod 700 /data/mdupdate/updater.new; mv /data/mdupdate/updater.new /data/mdupdate/updater.py; systemctl restart mdupdate.service\'';
+                }
+                el('#wg-error').textContent=running?'':status.message||'';
+                toggle.hidden=running||missing;
+                setup.hidden=toggle.hidden;
+                toggle.textContent=status.state==='failed'?'Yenidən cəhd et':'Quraşdır';
+                toggle.onclick=()=>{
+                    if(!ip.value.trim()){ip.focus();return;}
+                    update({op:'install',endpoint:ip.value.trim()});
+                };
+                if(running)setTimeout(()=>{if(card.isConnected)update();},2000);
+                return;
+            }
             const on=status.enabled;
             el('#wg-state').textContent=on?'● Aktiv':'Dayandırılıb';
             el('#wg-state').style.color=on?'#34d399':'var(--text-secondary)';
             toggle.hidden=false;
-            toggle.textContent=on?'Dayandır':(status.peers.length?'Aktivləşdir':'Quraşdır');
+            toggle.textContent=on?'Dayandır':(status.peers.length || status.events.length?'Aktivləşdir':'Quraşdır');
             toggle.className='btn '+(on?'btn-secondary':'btn-primary');
             toggle.onclick=()=>{
                 if(!on || confirm('VPN bağlantıları kəsiləcək. SSH tunelinin işlədiyinə əminsiniz?')) update({op:on?'stop':'install'});

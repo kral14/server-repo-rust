@@ -45,6 +45,7 @@ COPY --from=builder /app/masterdeploy-rust /usr/local/bin/masterdeploy-rust
 
 # Frontend fayllarını (UI) gətiririk
 COPY --from=builder /app/static /app/static
+COPY deploy/updater/updater.py /opt/mdupdate/updater.py
 
 # Baza (SQLite) üçün qovluq hazırlayırıq
 RUN mkdir -p /app/data

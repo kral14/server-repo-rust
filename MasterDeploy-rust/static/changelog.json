@@ -1,5 +1,12 @@
 [
   {
+    "version": "v1.0.194",
+    "date": "26.12.2026 19:16",
+    "changes": [
+      "WireGuard plagininin paneldən quraşdırılması, vəziyyət yoxlaması və host köməkçisinin yenilənməsi."
+    ]
+  },
+  {
     "version": "v1.0.193",
     "date": "26.12.2026 19:05",
     "changes": [

@@ -8,6 +8,7 @@ are permitted.
 
 import base64
 import hmac
+import ipaddress
 import json
 import os
 import re
@@ -37,7 +38,7 @@ MANIFEST_ACCEPT = (
 VERSION_RE = re.compile(r"^v\d+\.\d+\.\d+$")
 DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 SUFFIX_RE = re.compile(r"^[a-z0-9-]+(?:\.[a-z0-9-]+)+$")
-ALLOWED_ACTIONS = {"status", "update", "gateway_status", "gateway_install", "gateway_funnel_login"}
+ALLOWED_ACTIONS = {"status", "update", "wireguard_install", "wireguard_status", "gateway_status", "gateway_install", "gateway_funnel_login"}
 ALLOWED_GATEWAY_MODES = {"funnel", "direct"}
 TAILSCALE_AUTH_URL_RE = re.compile(r"^https://login\.tailscale\.com/[A-Za-z0-9_./?=&-]+$")
 FIXED_NGINX_IMAGE = "nginx:stable-alpine"
@@ -856,8 +857,68 @@ def perform_update(version, expected_digest=None):
             UPDATE_RUNNING = False
 
 
+WG_IMAGE = FIXED_IMAGE + "@sha256:1fb6224f1730d404d4f9e543d078c6fae6d224f662fe56c0de595a5e96ead34a"
+WG_RUNNING = False
+WG_ERROR = ""
+
+
+def install_wireguard(endpoint):
+    global WG_RUNNING, WG_ERROR
+    step = "MasterDeploy konteynerini yoxlayın."
+    try:
+        info = json.loads(run_cmd(["docker", "inspect", FIXED_CONTAINER]).stdout)[0]
+        if not any(m.get("Source")=="/data/mdwg/control" and m.get("Destination")=="/run/mdwg"
+                   for m in info["Mounts"]):
+            step = "Paneldə /run/mdwg qoşulmayıb. Host quraşdırmasını yeniləyin."
+            raise RuntimeError()
+        base = Path("/data/mdwg")
+        for folder in ("control", "state"):
+            (base/folder).mkdir(mode=0o700, parents=True, exist_ok=True)
+        step = "md-vpn şəbəkəsi qurulmadı."
+        if "md-vpn" not in info["NetworkSettings"]["Networks"]:
+            if run_cmd(["docker","network","inspect","md-vpn"],check=False).returncode:
+                run_cmd(["docker","network","create","md-vpn"])
+            run_cmd(["docker","network","connect","md-vpn",FIXED_CONTAINER])
+        prior = run_cmd(["docker","container","inspect","mdwg"],check=False)
+        if prior.returncode:
+            step = "GHCR-dən WireGuard paketi endirilmədi."
+            run_cmd(["docker","pull",WG_IMAGE])
+            step = "mdwg başlamadı. UDP 51820 portunu yoxlayın."
+            run_cmd(["docker","run","-d","--name","mdwg","--restart","unless-stopped",
+                     "--network","md-vpn","--cap-add","NET_ADMIN","--security-opt","no-new-privileges",
+                     "-p","51820:51820/udp","-e","WG_ENDPOINT="+endpoint,
+                     "-v","/data/mdwg/state:/state","-v","/data/mdwg/control:/run/mdwg",WG_IMAGE])
+        else:
+            step = "mdwg adı başqa konteynerə aiddir. Hostu yoxlayın."
+            existing=json.loads(prior.stdout)[0]
+            if existing["Config"]["Image"]!=WG_IMAGE:
+                raise RuntimeError()
+            step = "mdwg yenidən başlamadı."
+            run_cmd(["docker","restart","mdwg"])
+        step = "WireGuard xidməti cavab vermir. docker logs mdwg jurnalını yoxlayın."
+        for _ in range(30):
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+                client.settimeout(15)
+                try:
+                    client.connect(str(base/"control/control.sock"))
+                except OSError:
+                    time.sleep(.5)
+                    continue
+                step = "WireGuard başlamadı. Linux kernel modulunu və NET_ADMIN icazəsini yoxlayın."
+                client.sendall(b'{"op":"install"}\n')
+                if not json.loads(client.makefile("rb").read(4096)).get("ok"):
+                    raise RuntimeError()
+                return
+        raise RuntimeError()
+    except Exception:
+        WG_ERROR = step
+    finally:
+        with STATE_LOCK:
+            WG_RUNNING = False
+
+
 def handle_request(payload):
-    global UPDATE_RUNNING, GATEWAY_RUNNING
+    global UPDATE_RUNNING, GATEWAY_RUNNING, WG_RUNNING, WG_ERROR
     if not isinstance(payload, dict):
         return 400, {"error": "Yanlış JSON sorğusu."}
 
@@ -872,6 +933,28 @@ def handle_request(payload):
     action = payload.get("action")
     if action not in ALLOWED_ACTIONS:
         return 400, {"error": "Yolverilməz əməliyyat."}
+
+    if action == "wireguard_status":
+        if set(payload) != {"action","auth"}:
+            return 400, {"error":"Yanlış sorğu"}
+        return 200, {"state":"installing" if WG_RUNNING else "failed" if WG_ERROR else "not_installed",
+                     "message":WG_ERROR}
+    if action == "wireguard_install":
+        if set(payload) != {"action","auth","endpoint"} or not isinstance(payload["endpoint"],str):
+            return 400, {"error":"IPv4 tələb olunur"}
+        try:
+            ip=ipaddress.IPv4Address(payload["endpoint"])
+            if ip.is_unspecified or ip.is_multicast or ip.is_loopback or ip.is_reserved:
+                raise ValueError()
+        except ValueError:
+            return 400, {"error":"IPv4 yanlışdır"}
+        with STATE_LOCK:
+            if UPDATE_RUNNING or GATEWAY_RUNNING or WG_RUNNING:
+                return 409, {"error":"Əməliyyat davam edir"}
+            WG_RUNNING=True
+            WG_ERROR=""
+        threading.Thread(target=install_wireguard,args=(str(ip),),daemon=True).start()
+        return 202, {"state":"installing"}
 
     if action == "gateway_status":
         if not set(payload.keys()).issubset({"action", "auth"}):
@@ -897,7 +980,7 @@ def handle_request(payload):
         else:
             suffix = None
         with STATE_LOCK:
-            if GATEWAY_RUNNING:
+            if GATEWAY_RUNNING or WG_RUNNING:
                 return 409, {"error": "Artıq MasterGateway quraşdırması gedir.", "status": load_gateway_status()}
             GATEWAY_RUNNING = True
         threading.Thread(target=perform_gateway_install, args=(mode, suffix), daemon=True).start()
@@ -925,7 +1008,7 @@ def handle_request(payload):
         return 400, {"error": "Yolverilməz digest formatı (yalnız sha256:...)."}
 
     with STATE_LOCK:
-        if UPDATE_RUNNING:
+        if UPDATE_RUNNING or WG_RUNNING:
             return 409, {"error": "Artıq aktiv yeniləmə prosesi gedir.", "status": load_status()}
         UPDATE_RUNNING = True
 
