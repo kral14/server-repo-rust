@@ -193,6 +193,198 @@ class UpdaterTests(unittest.TestCase):
             server.shutdown()
             server.server_close()
 
+    def test_gateway_allowlist_rejection(self):
+        secret = "test-hmac-secret-value-1234"
+        for bad in [
+            {"action": "gateway_status", "auth": secret, "extra": 1},
+            {"action": "gateway_funnel_login", "auth": secret, "cmd": "id"},
+            {"action": "gateway_install", "auth": secret, "mode": "shell"},
+            {"action": "gateway_install", "auth": secret, "mode": "funnel", "suffix": "bad/suffix"},
+            {"action": "gateway_install", "auth": secret, "mode": "funnel", "extra": "x"},
+        ]:
+            code, _ = updater.handle_request(bad)
+            self.assertEqual(code, 400, f"Expected 400 for {bad}")
+
+    def test_gateway_status_states(self):
+        # Blocked by Caddy on 80/443 when funnel not enabled
+        def fake_caddy_run(args, timeout=180, check=True):
+            if args[:2] == ["docker", "info"]:
+                return mock.Mock(returncode=0, stdout="27.0.0\n", stderr="")
+            if args == ["ss", "-tlnp"]:
+                return mock.Mock(
+                    returncode=0,
+                    stdout='LISTEN 0 4096 *:80 *:* users:(("caddy",pid=123,fd=7))\nLISTEN 0 4096 *:443 *:* users:(("caddy",pid=123,fd=8))\n',
+                    stderr="",
+                )
+            return mock.Mock(returncode=1, stdout="", stderr="")
+
+        with mock.patch.object(updater, "run_cmd", side_effect=fake_caddy_run), \
+             mock.patch.object(Path, "is_file", return_value=False), \
+             mock.patch.object(updater, "read_mdpublic_suffix", return_value=""):
+            code, st = updater.handle_request({"action": "gateway_status", "auth": "test-hmac-secret-value-1234"})
+        self.assertEqual(code, 200)
+        self.assertEqual(st["runtime_state"], "blocked")
+        self.assertEqual(st["port_conflicts"], [80, 443])
+        self.assertEqual(st["port_conflict_details"], {80: "caddy", 443: "caddy"})
+        self.assertFalse(st["checks"]["port_80_free"])
+        self.assertFalse(st["checks"]["port_443_free"])
+
+        # Ready state when funnel enabled and tailscale logged in
+        def fake_ready_run(args, timeout=180, check=True):
+            if args[:2] == ["docker", "info"]:
+                return mock.Mock(returncode=0, stdout="27.0.0\n", stderr="")
+            if args[:3] == ["docker", "network", "inspect"]:
+                return mock.Mock(returncode=0, stdout="[]", stderr="")
+            if args[:3] == ["systemctl", "is-active", "mdpublic.service"]:
+                return mock.Mock(returncode=0, stdout="active\n", stderr="")
+            if args[:2] == ["docker", "inspect"] and args[-1] in ("mdhttps", "md-links"):
+                return mock.Mock(returncode=0, stdout="running\n", stderr="")
+            if args[:4] == ["docker", "exec", "md-links", "tailscale"]:
+                return mock.Mock(returncode=0, stdout=json.dumps({"BackendState": "Running"}), stderr="")
+            return mock.Mock(returncode=1, stdout="", stderr="")
+
+        with mock.patch.object(updater, "run_cmd", side_effect=fake_ready_run), \
+             mock.patch.object(Path, "is_file", return_value=True), \
+             mock.patch.object(updater, "read_mdpublic_suffix", return_value="example.sslip.io"):
+            st_ready = updater.collect_gateway_status()
+        self.assertEqual(st_ready["runtime_state"], "ready")
+        self.assertTrue(st_ready["checks"]["tailscale_logged_in"])
+
+        # Provider login required when funnel enabled and tailscale not running
+        def fake_login_req_run(args, timeout=180, check=True):
+            if args[:4] == ["docker", "exec", "md-links", "tailscale"]:
+                return mock.Mock(returncode=0, stdout=json.dumps({"BackendState": "NeedsLogin"}), stderr="")
+            return fake_ready_run(args, timeout, check)
+
+        with mock.patch.object(updater, "run_cmd", side_effect=fake_login_req_run), \
+             mock.patch.object(Path, "is_file", return_value=True), \
+             mock.patch.object(updater, "read_mdpublic_suffix", return_value="example.sslip.io"):
+            st_login = updater.collect_gateway_status()
+        self.assertEqual(st_login["runtime_state"], "provider_login_required")
+
+    def test_gateway_install_blocks_direct_on_caddy_conflict(self):
+        calls = []
+
+        def fake_run(args, timeout=180, check=True):
+            calls.append(args)
+            if args[:2] == ["docker", "info"]:
+                return mock.Mock(returncode=0, stdout="27.0.0\n", stderr="")
+            if args == ["ss", "-tlnp"]:
+                return mock.Mock(returncode=0, stdout='LISTEN 0 4096 *:80 *:* users:(("caddy",pid=1,fd=1))\n', stderr="")
+            return mock.Mock(returncode=1, stdout="", stderr="")
+
+        with mock.patch.object(updater, "run_cmd", side_effect=fake_run):
+            updater.perform_gateway_install("direct", "example.sslip.io")
+
+        st = updater.load_gateway_status()
+        self.assertEqual(st["state"], "blocked")
+        self.assertEqual(st["port_conflicts"], [80])
+        self.assertFalse(any(c[:2] == ["docker", "run"] for c in calls))
+        self.assertFalse(any(c[:2] == ["docker", "network"] for c in calls))
+
+    def test_gateway_install_funnel_preserves_caddy_and_is_idempotent(self):
+        calls = []
+        assets = self.ctrl / "assets"
+        assets.mkdir()
+        for fname in ("controller.py", "funnel.py", "remote.py", "site.template"):
+            (assets / fname).write_text("# fixture\n", encoding="utf-8")
+
+        def fake_run(args, timeout=180, check=True):
+            calls.append(args)
+            if args[:2] == ["docker", "info"]:
+                return mock.Mock(returncode=0, stdout="27.0.0\n", stderr="")
+            if args == ["ss", "-tlnp"]:
+                return mock.Mock(returncode=0, stdout='LISTEN 0 4096 *:80 *:* users:(("caddy",pid=1,fd=1))\n', stderr="")
+            if args[:3] == ["docker", "network", "inspect"]:
+                return mock.Mock(returncode=0, stdout="[]", stderr="")
+            if args[:2] == ["docker", "inspect"] and args[-1] in ("mdhttps", "md-links"):
+                return mock.Mock(returncode=0, stdout="running\n", stderr="")
+            if args[:4] == ["docker", "exec", "md-links", "tailscale"]:
+                return mock.Mock(returncode=0, stdout=json.dumps({"BackendState": "NeedsLogin"}), stderr="")
+            if args[:3] == ["systemctl", "is-active", "mdpublic.service"]:
+                return mock.Mock(returncode=0, stdout="active\n", stderr="")
+            return mock.Mock(returncode=0, stdout="", stderr="")
+
+        fake_root = self.ctrl / "host"
+        orig_path = updater.Path
+
+        def remap_path(val):
+            p = orig_path(val)
+            s = str(p).replace("\\", "/")
+            if s.startswith("/data/mdpublic") or s.startswith("/data/mdhttps") or s.startswith("/data/md-links") or s.startswith("/etc/mdpublic.env") or s.startswith("/etc/systemd/system/mdpublic.service"):
+                return fake_root / s.lstrip("/")
+            return p
+
+        with mock.patch.dict(os.environ, {"MD_GATEWAY_ASSETS_DIR": str(assets)}), \
+             mock.patch.object(updater, "run_cmd", side_effect=fake_run), \
+             mock.patch.object(updater, "Path", side_effect=remap_path), \
+             mock.patch.object(updater, "read_mdpublic_suffix", return_value="example.sslip.io"), \
+             mock.patch.object(updater, "_install_mdpublic_unit"):
+            updater.perform_gateway_install("funnel", "example.sslip.io")
+
+        st = updater.load_gateway_status()
+        self.assertEqual(st["state"], "provider_login_required", st.get("message"))
+        self.assertFalse(any(c[:2] == ["docker", "run"] for c in calls))
+        self.assertFalse(any("80:80" in c or "443:443" in c for c in calls))
+        self.assertFalse(any("docker.sock" in " ".join(c) for c in calls))
+
+    def test_gateway_install_rollback_on_failure(self):
+        calls = []
+        assets = self.ctrl / "assets"
+        assets.mkdir()
+        # Intentionally omit required files to trigger failure after network creation
+
+        def fake_run(args, timeout=180, check=True):
+            calls.append(args)
+            if args[:2] == ["docker", "info"]:
+                return mock.Mock(returncode=0, stdout="27.0.0\n", stderr="")
+            if args == ["ss", "-tlnp"]:
+                return mock.Mock(returncode=0, stdout="", stderr="")
+            if args[:3] == ["docker", "network", "inspect"]:
+                return mock.Mock(returncode=1, stdout="", stderr="")
+            return mock.Mock(returncode=0, stdout="", stderr="")
+
+        fake_root = self.ctrl / "host_rb"
+        orig_path = updater.Path
+
+        def remap_path(val):
+            p = orig_path(val)
+            s = str(p).replace("\\", "/")
+            if s.startswith("/data/mdpublic") or s.startswith("/data/mdhttps") or s.startswith("/data/md-links"):
+                return fake_root / s.lstrip("/")
+            return p
+
+        with mock.patch.dict(os.environ, {"MD_GATEWAY_ASSETS_DIR": str(assets)}), \
+             mock.patch.object(updater, "run_cmd", side_effect=fake_run), \
+             mock.patch.object(updater, "Path", side_effect=remap_path):
+            updater.perform_gateway_install("funnel", None)
+
+        st = updater.load_gateway_status()
+        self.assertEqual(st["state"], "failed")
+        self.assertTrue(any(c[:3] == ["docker", "network", "rm"] for c in calls))
+
+    def test_gateway_funnel_login_flow(self):
+        # Missing md-links -> 409
+        with mock.patch.object(updater, "run_cmd", return_value=mock.Mock(returncode=1, stdout="", stderr="")):
+            code, _ = updater.handle_gateway_funnel_login()
+        self.assertEqual(code, 409)
+
+        # Valid Tailscale AuthURL returned
+        def fake_login(args, timeout=180, check=True):
+            if args[:2] == ["docker", "inspect"]:
+                return mock.Mock(returncode=0, stdout="running\n", stderr="")
+            return mock.Mock(
+                returncode=0,
+                stdout="",
+                stderr="To authenticate, visit:\n\thttps://login.tailscale.com/a/12345abcde\n",
+            )
+
+        with mock.patch.object(updater, "run_cmd", side_effect=fake_login):
+            code, body = updater.handle_gateway_funnel_login()
+        self.assertEqual(code, 200)
+        self.assertEqual(body["state"], "provider_login_required")
+        self.assertEqual(body["auth_url"], "https://login.tailscale.com/a/12345abcde")
+
 
 if __name__ == "__main__":
     unittest.main()

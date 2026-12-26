@@ -13,6 +13,152 @@ function setPluginLabel(element, key, fallback) {
 
 let pluginRenderState;
 let pluginReadVersion = 0;
+let gwPollTimer = null;
+
+function escapePluginHtml(val) {
+    return String(val ?? '').replace(/[&<>"']/g, ch => (
+        { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]
+    ));
+}
+
+function safeTailscaleAuthUrl(url) {
+    if (typeof url !== 'string') return '';
+    return /^https:\/\/login\.tailscale\.com\/[A-Za-z0-9_./?=&-]+$/.test(url) ? url : '';
+}
+
+function gatewayStateMeta(plugin) {
+    const raw = plugin.runtime_state || (plugin.installed ? 'missing_helper' : 'not_installed');
+    const map = {
+        ready: { label: 'Hazır', kind: 'ready' },
+        installing: { label: 'Quraşdırılır', kind: 'pending' },
+        provider_login_required: { label: 'Giriş lazımdır', kind: 'warn' },
+        blocked: { label: 'Bloklanıb', kind: 'error' },
+        missing_helper: { label: 'Helper əksik', kind: 'warn' },
+        failed: { label: 'Xəta', kind: 'error' },
+        not_installed: { label: 'Quraşdırılmayıb', kind: 'idle' },
+    };
+    return { raw, ...(map[raw] || map.not_installed) };
+}
+
+const GW_CHECK_LABELS = [
+    ['docker', 'Docker'],
+    ['host_helper', 'Host Helper'],
+    ['md_vpn_network', 'md-vpn'],
+    ['mdpublic_service', 'mdpublic'],
+    ['mdhttps_container', 'mdhttps'],
+    ['port_80_free', 'Port 80'],
+    ['port_443_free', 'Port 443'],
+    ['tailscale_logged_in', 'Funnel/TS'],
+];
+
+function renderGatewayChecks(checks, conflicts) {
+    if (!checks || typeof checks !== 'object') return '';
+    const conflictSet = new Set(Array.isArray(conflicts) ? conflicts : []);
+    return GW_CHECK_LABELS.map(([key, label]) => {
+        if (!(key in checks)) return '';
+        let ok = !!checks[key];
+        let cls = ok ? 'ok' : 'miss';
+        let prefix = ok ? '✓' : '×';
+        if ((key === 'port_80_free' && conflictSet.has(80)) || (key === 'port_443_free' && conflictSet.has(443))) {
+            cls = 'warn';
+            prefix = '!';
+        }
+        return `<span class="gw-prov-chip" data-state="${cls}" title="${escapePluginHtml(label)}">${prefix} ${escapePluginHtml(label)}</span>`;
+    }).join('');
+}
+
+function renderMasterGatewayCard(p) {
+    const meta = gatewayStateMeta(p);
+    const conflicts = Array.isArray(p.port_conflicts) ? p.port_conflicts : [];
+    const hasConflict = conflicts.length > 0;
+    const checksHtml = renderGatewayChecks(p.checks, conflicts);
+    const message = p.status_message || (p.installed ? 'Host gateway statusu yoxlanılır…' : 'Bir dəfə quraşdırın. Layihələri sonra ayrı-ayrılıqda qoşa bilərsiniz.');
+    const safeUrl = safeTailscaleAuthUrl(p.funnel_login_url);
+    const isInstalling = meta.raw === 'installing';
+    const isReady = meta.raw === 'ready';
+    const isMissingHelper = meta.raw === 'missing_helper';
+    const isLoginReq = meta.raw === 'provider_login_required';
+    const isFailed = meta.raw === 'failed';
+    const directDisabled = hasConflict ? 'disabled' : '';
+    const progressPct = ({
+        checking_deps: 15,
+        creating_network: 35,
+        configuring_mdpublic: 55,
+        configuring_mdhttps: 75,
+        configuring_mdlinks: 88,
+        verifying: 95,
+    })[p.progress_step] || 25;
+    const actionLabel = isFailed || meta.raw === 'blocked'
+        ? 'Təkrar cəhd et'
+        : (isReady ? 'Yenidən yoxla' : 'Quraşdır');
+
+    return `
+    <section class="plugin-card gw-prov-card" data-state="${escapePluginHtml(meta.raw)}" aria-label="MasterGateway">
+        <div class="gw-prov-head">
+            <div class="gw-prov-title-row">
+                <strong>MasterGateway</strong>
+                <span class="gw-prov-badge" id="gateway-state-badge" data-kind="${escapePluginHtml(meta.kind)}">${escapePluginHtml(meta.label)}</span>
+                ${hasConflict ? `<span class="gw-prov-conflict">:${conflicts.join(', :')} tutulub (qorunur)</span>` : ''}
+            </div>
+            <div class="gw-prov-head-actions">
+                <button type="button" class="btn btn-secondary btn-sm" id="gateway-recheck">Yenilə</button>
+                ${p.installed ? '<button type="button" class="btn btn-secondary btn-sm gw-stop-btn" id="gateway-uninstall">Modulu sil</button>' : ''}
+            </div>
+        </div>
+        <p class="gw-prov-msg" role="status" aria-live="polite" id="gateway-status-msg">${escapePluginHtml(message)}</p>
+        ${checksHtml ? `<div class="gw-prov-chips" aria-label="Asılılıqlar">${checksHtml}</div>` : ''}
+        ${isInstalling ? `
+            <div class="gw-prov-progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${progressPct}" aria-label="MasterGateway quraşdırma irəliləyişi">
+                <div class="gw-prov-progress-bar" style="width:${progressPct}%"></div>
+            </div>` : ''}
+        ${isLoginReq ? `
+            <div class="gw-prov-login">
+                <button type="button" class="btn btn-primary btn-sm" id="gateway-funnel-login">Tailscale Girişini Başlat</button>
+                ${safeUrl ? `<a class="btn btn-secondary btn-sm" id="gateway-funnel-link" href="${escapePluginHtml(safeUrl)}" target="_blank" rel="noopener noreferrer">Giriş səhifəsini aç ↗</a>` : ''}
+            </div>` : ''}
+        ${!isReady && !isInstalling ? `
+            <form class="gw-prov-form" id="gateway-provision-form">
+                <label for="gw-prov-mode">Rejim
+                    <select id="gw-prov-mode" name="mode" ${isMissingHelper ? 'disabled' : ''}>
+                        <option value="funnel" selected>Tailscale Funnel (Caddy qorunur)</option>
+                        <option value="direct" ${directDisabled}>Birbaşa HTTPS (${hasConflict ? 'Port konflikti' : '80/443'})</option>
+                    </select>
+                </label>
+                <label for="gw-prov-suffix">Suffix (istəyə bağlı)
+                    <input id="gw-prov-suffix" name="suffix" type="text" placeholder="məs. example.sslip.io" maxlength="200" ${isMissingHelper ? 'disabled' : ''}>
+                </label>
+                <button type="submit" class="btn btn-primary btn-sm" id="gateway-install" ${isMissingHelper ? 'disabled title="Əvvəlcə VM-də install.sh bootstrap icra edin"' : ''}>${escapePluginHtml(actionLabel)}</button>
+            </form>` : ''}
+    </section>`;
+}
+
+function stopGatewayStatusPoll() {
+    if (gwPollTimer) {
+        clearTimeout(gwPollTimer);
+        gwPollTimer = null;
+    }
+}
+
+function scheduleGatewayStatusPoll() {
+    stopGatewayStatusPoll();
+    gwPollTimer = setTimeout(async () => {
+        const card = document.querySelector('.gw-prov-card');
+        if (!card) return;
+        try {
+            const res = await fetch('/api/plugins/mastergateway/status', { cache: 'no-store' });
+            if (res.ok) {
+                const st = await res.json();
+                await loadPlugins();
+                if (st.runtime_state === 'installing' || st.state === 'installing') {
+                    scheduleGatewayStatusPoll();
+                }
+            }
+        } catch (e) {
+            console.error('Gateway status poll error', e);
+        }
+    }, 2000);
+}
+
 async function loadPlugins() {
     const version = ++pluginReadVersion;
     try {
@@ -26,57 +172,121 @@ async function loadPlugins() {
 
         container.innerHTML = plugins.map(p => {
             installedPlugins[p.id] = p.installed;
-            if (p.id === 'mastergateway') return `
-                <section class="plugin-card" style="border:1px solid var(--card-border);border-radius:12px;flex:none">
-                    <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:15px">
-                        <div style="flex:1 1 200px"><strong>MasterGateway</strong>
-                        <p style="color:var(--text-secondary);margin:6px 0">${p.installed ? '<span id="gateway-installed" style="color:var(--accent-color)">Quraşdırılıb</span> · Yerli portlar üçün Layihələr → Ümumi → MasterGateway' : 'Bir dəfə quraşdırın. Layihələri sonra ayrı-ayrılıqda qoşa bilərsiniz.'}</p></div>
-                        ${p.installed ? '<button class="btn btn-secondary" id="gateway-uninstall">Modulu sil</button>' : '<button class="btn btn-primary" id="gateway-install">Quraşdır</button>'}
-                    </div>
-                </section>`;
+            if (p.id === 'mastergateway') return renderMasterGatewayCard(p);
             return `
-            <div class="plugin-card" style="display: flex; justify-content: space-between; align-items: center; background: rgba(255,255,255,0.02); border: 1px solid var(--card-border); padding: 15px; border-radius: 12px; margin-bottom: 8px;">
+            <div class="plugin-card plugin-card-compact">
                 <div class="plugin-info-block">
-                    <h3 style="margin: 0 0 5px 0; font-size: 1.05rem; display: flex; align-items: center; gap: 8px;">${p.name} <span class="plugin-version" style="font-size: 0.8rem; opacity: 0.6; font-family: monospace;">v${p.version}</span> </h3>
-                    <p style="margin: 0; font-size: 0.85rem; color: var(--text-secondary);">${['postgres'].includes(p.id)
-                        ? `<span data-i18n="plugins.description.${p.id}">${p.description}</span>`
-                        : p.description}</p>
+                    <h3>${escapePluginHtml(p.name)} <span class="plugin-version">v${escapePluginHtml(p.version)}</span></h3>
+                    <p>${['postgres'].includes(p.id)
+                        ? `<span data-i18n="plugins.description.${escapePluginHtml(p.id)}">${escapePluginHtml(p.description)}</span>`
+                        : escapePluginHtml(p.description)}</p>
                 </div>
-                <div style="display: flex; align-items: center; gap: 10px;">
+                <div class="plugin-card-actions">
                     ${p.installed ?
                     `
-                         <button class="btn btn-secondary" onclick="installPlugin('${p.id}')" style="padding: 6px 12px; font-size: 0.8rem; border-color: rgba(59, 130, 246, 0.4); color: #93c5fd;" title="Serverlər üzrə idarəetmə və terminal" data-i18n-title="plugins.manageTitle"><span data-i18n="plugins.manageServers">🖥️ Serverlər</span></button>
-                         <button class="btn btn-secondary" onclick="uninstallPlugin('${p.id}')" style="color: var(--danger-color) !important; padding: 6px 12px; font-size: 0.8rem;"><span data-i18n="plugins.uninstall"><span data-i18n="plugins.uninstall">Modulu sil</span></span></button>
+                         <button type="button" class="btn btn-secondary btn-sm" onclick="installPlugin('${escapePluginHtml(p.id)}')" style="border-color: rgba(59, 130, 246, 0.4); color: #93c5fd;" title="Serverlər üzrə idarəetmə və terminal" data-i18n-title="plugins.manageTitle"><span data-i18n="plugins.manageServers">🖥️ Serverlər</span></button>
+                         <button type="button" class="btn btn-secondary btn-sm gw-stop-btn" onclick="uninstallPlugin('${escapePluginHtml(p.id)}')"><span data-i18n="plugins.uninstall">Modulu sil</span></button>
                         ` :
-                    `<button class="btn btn-primary" onclick="installPlugin('${p.id}')" style="padding: 6px 12px; font-size: 0.8rem;"><span data-i18n="plugins.install"><span data-i18n="plugins.install">Quraşdır</span></span></button>`
+                    `<button type="button" class="btn btn-primary btn-sm" onclick="installPlugin('${escapePluginHtml(p.id)}')"><span data-i18n="plugins.install">Quraşdır</span></button>`
                 }
                 </div>
-
             </div>
             `;
         }).join('');
         if (typeof mountWireGuard === 'function') mountWireGuard(container);
         pluginRenderState = {container,snapshot,first:container.firstElementChild};
-        const install = container.querySelector('#gateway-install');
-        if (install) install.onclick = async () => {
-            install.disabled = true;
-            try {
-                const res = await fetch('/api/plugins/mastergateway/install',{method:'POST'});
-                if (!res.ok) throw new Error(await res.text());
-                await loadPlugins();
-            } catch (e) { showToast(e.message,'error'); }
-            finally { install.disabled = false; }
-        };
-        const remove = container.querySelector('#gateway-uninstall');
-        if (remove) {
-            remove.onclick = () => uninstallPlugin('mastergateway');
-            const box=document.createElement('div');
-            remove.closest('.plugin-card').append(box);
-            if(typeof mountPublicGateway==='function') mountPublicGateway(box);
-            await showGatewayDemo(remove.closest('.plugin-card'));
 
+        const gwCard = container.querySelector('.gw-prov-card');
+        const gwPlugin = plugins.find(x => x.id === 'mastergateway');
+        if (gwCard && gwPlugin) {
+            const recheckBtn = gwCard.querySelector('#gateway-recheck');
+            if (recheckBtn) recheckBtn.onclick = async () => {
+                recheckBtn.disabled = true;
+                try {
+                    pluginRenderState = null;
+                    await loadPlugins();
+                } finally {
+                    recheckBtn.disabled = false;
+                }
+            };
+
+            const provForm = gwCard.querySelector('#gateway-provision-form');
+            if (provForm) provForm.onsubmit = async (ev) => {
+                ev.preventDefault();
+                const btn = gwCard.querySelector('#gateway-install');
+                const mode = provForm.elements.mode?.value || 'funnel';
+                const suffix = (provForm.elements.suffix?.value || '').trim();
+                const body = suffix ? { mode, suffix } : { mode };
+                if (btn) btn.disabled = true;
+                try {
+                    const r = await fetch('/api/plugins/mastergateway/provision', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify(body),
+                    });
+                    if (!r.ok) {
+                        const errText = await r.text();
+                        throw new Error(errText || 'Provisioning uğursuz oldu.');
+                    }
+                    pluginRenderState = null;
+                    await loadPlugins();
+                    scheduleGatewayStatusPoll();
+                } catch (e) {
+                    const msgEl = gwCard.querySelector('#gateway-status-msg');
+                    if (msgEl) msgEl.textContent = e.message;
+                    if (typeof showToast === 'function') showToast(e.message, 'error');
+                } finally {
+                    if (btn) btn.disabled = false;
+                }
+            };
+
+            const loginBtn = gwCard.querySelector('#gateway-funnel-login');
+            if (loginBtn) loginBtn.onclick = async () => {
+                loginBtn.disabled = true;
+                try {
+                    const r = await fetch('/api/plugins/mastergateway/funnel-login', { method: 'POST' });
+                    if (!r.ok) throw new Error(await r.text());
+                    const data = await r.json();
+                    const url = safeTailscaleAuthUrl(data.auth_url);
+                    if (url) {
+                        pluginRenderState = null;
+                        await loadPlugins();
+                    } else if (data.message && typeof showToast === 'function') {
+                        showToast(data.message, 'success');
+                        pluginRenderState = null;
+                        await loadPlugins();
+                    }
+                } catch (e) {
+                    const msgEl = gwCard.querySelector('#gateway-status-msg');
+                    if (msgEl) msgEl.textContent = e.message;
+                    if (typeof showToast === 'function') showToast(e.message, 'error');
+                } finally {
+                    loginBtn.disabled = false;
+                }
+            };
+
+            if (gwPlugin.runtime_state === 'installing') {
+                scheduleGatewayStatusPoll();
+            } else {
+                stopGatewayStatusPoll();
+            }
+
+            const remove = gwCard.querySelector('#gateway-uninstall');
+            if (remove) {
+                remove.onclick = () => uninstallPlugin('mastergateway');
+            }
+            if (gwPlugin.installed && gwPlugin.runtime_state === 'ready') {
+                const box = document.createElement('div');
+                gwCard.append(box);
+                if (typeof mountPublicGateway === 'function') mountPublicGateway(box);
+                if (typeof showGatewayDemo === 'function') await showGatewayDemo(gwCard);
+            } else if (gwPlugin.installed && gwPlugin.runtime_state !== 'ready') {
+                const note = document.createElement('p');
+                note.className = 'gw-prov-subnote';
+                note.textContent = 'Host gateway hazır deyil — ictimai HTTPS linkləri gizlədildi.';
+                gwCard.append(note);
+            }
         }
-
     } catch (e) {
         console.error("Failed to load plugins", e);
     }

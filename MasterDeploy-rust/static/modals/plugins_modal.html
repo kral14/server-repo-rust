@@ -1,12 +1,12 @@
 <div id="plugins-modal" class="modal-backdrop">
-    <div class="modal-card" style="max-width: 650px; width: 95%;">
-        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px;">
+    <div class="modal-card plugins-modal-card">
+        <div class="plugins-modal-head">
             <div>
-                <h2 style="margin: 0; font-size: 1.3rem;"><span data-i18n="plugins.heading">🧩 Modullar Mərkəzi</span></h2>
-                <p style="margin: 4px 0 0; font-size: 0.8rem; color: var(--text-secondary);"><span data-i18n="plugins.description">Serverləriniz üçün modulları buradan seçib quraşdırın</span></p>
+                <h2><span data-i18n="plugins.heading">🧩 Modullar Mərkəzi</span></h2>
+                <p><span data-i18n="plugins.description">Serverləriniz üçün modulları buradan seçib quraşdırın</span></p>
             </div>
         </div>
-        <div id="plugins-list" style="max-height: 420px; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; padding-right: 4px;">
+        <div id="plugins-list" class="plugins-list-wrap" role="region" aria-label="Modullar">
             <!-- Dinamik yüklənən modullar bura gələcək -->
         </div>
     </div>

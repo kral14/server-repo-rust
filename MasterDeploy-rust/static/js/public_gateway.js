@@ -168,7 +168,16 @@ async function mountPublicGateway(box, appId) {
         return b;
     };
     function preview(){
-        find('small').textContent='https://'+(overrides.get(slug.value)||((slug.value||'my-app')+'.'+known))+'/';
+        const label = slug.value || 'my-app';
+        const override = overrides.get(slug.value);
+        const target = find('small');
+        if (override) {
+            target.textContent = 'https://' + override + '/';
+        } else if (known) {
+            target.textContent = 'https://' + label + '.' + known + '/';
+        } else {
+            target.textContent = 'suffix təyin edilməyib (gateway hazır deyil)';
+        }
     }
     slug.oninput=preview;
     function options(projects){
@@ -219,7 +228,7 @@ async function mountPublicGateway(box, appId) {
             const r=report?.routes?.[route.slug];
             const ready=gatewayAddress(report,route);
             const title=document.createElement(ready?'a':'strong');
-            title.textContent=sharedGatewayUrl(report,route.slug)||r?.hostname||(automaticGateway(route.slug)?'Tailscale Funnel':route.slug+'.'+known);
+            title.textContent=sharedGatewayUrl(report,route.slug)||r?.hostname||(automaticGateway(route.slug)?'Tailscale Funnel':(known?route.slug+'.'+known:route.slug+' (suffix təyin edilməyib)'));
             if(ready){title.href=ready;title.target='_blank';title.rel='noopener noreferrer';}
             heading.append(title);
             const state=document.createElement('span');
@@ -295,7 +304,10 @@ async function mountPublicGateway(box, appId) {
     form.onsubmit=e=>{
         e.preventDefault();
         if(automaticGateway(slug.value)){msg.textContent='Bu ad avtomatik linklər üçün ayrılıb.';return;}
-        if(!main.value||!confirm(find('small').textContent+' internetdə yayımlansın?'))return;
+        if(!main.value)return;
+        const previewText=find('small').textContent;
+        if(!previewText.startsWith('https://')){msg.textContent='Gateway suffix təyin edilmədiyi üçün yayım başladıla bilməz.';return;}
+        if(!confirm(previewText+' internetdə yayımlansın?'))return;
         refresh('',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({slug:slug.value,primary_id:main.value,backup_id:backup.value||null,health:health.value})});
     };
     await refresh();

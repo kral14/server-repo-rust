@@ -1,5 +1,12 @@
 [
   {
+    "version": "v1.0.193",
+    "date": "26.12.2026 19:05",
+    "changes": [
+      "Lokal release build, tehlukesizlik ve sabitlik tekmillesdirmeleri."
+    ]
+  },
+  {
     "version": "v1.0.192",
     "date": "26.12.2026 02:23",
     "changes": [

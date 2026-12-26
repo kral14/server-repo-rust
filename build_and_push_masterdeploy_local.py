@@ -22,6 +22,7 @@ EXACT_RELEASE_FILES = {
     ".github/workflows/docker-build.yml",
     ".gitignore",
     "build_and_push_masterdeploy_local.py",
+    "install.sh",
     "MasterDeploy-rust/.dockerignore",
     "MasterDeploy-rust/Cargo.toml",
     "MasterDeploy-rust/Cargo.lock",

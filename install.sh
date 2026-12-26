@@ -82,7 +82,7 @@ else
     git clone https://github.com/kral14/server-repo-rust.git "$INSTALL_PATH"
 fi
 
-cd "$INSTALL_PATH/masterdeploy-rust"
+cd "$INSTALL_PATH/MasterDeploy-rust"
 
 echo "======================================"
 echo "[SETUP] Ən son MasterDeploy imici GHCR-dən çəkilir..."
@@ -96,12 +96,39 @@ docker stop masterdeploy 2>/dev/null || true
 docker rm masterdeploy 2>/dev/null || true
 
 echo "======================================"
+echo "[SETUP] Host updater / gateway helper qurulur (docker.sock web konteynerə verilmir)..."
+echo "======================================"
+mkdir -p /data/mdupdate/control /data/mdupdate/gateway-assets /data/mdpublic/report /data/mdwg/control
+chmod 711 /data/mdupdate/control
+cp "$INSTALL_PATH/MasterDeploy-rust/deploy/updater/updater.py" /data/mdupdate/updater.py
+chmod 700 /data/mdupdate/updater.py
+cp "$INSTALL_PATH/MasterDeploy-rust/deploy/updater/mdupdate.service" /etc/systemd/system/mdupdate.service
+chmod 644 /etc/systemd/system/mdupdate.service
+cp "$INSTALL_PATH/MasterDeploy-rust/deploy/public/controller.py" \
+   "$INSTALL_PATH/MasterDeploy-rust/deploy/public/funnel.py" \
+   "$INSTALL_PATH/MasterDeploy-rust/deploy/public/remote.py" \
+   "$INSTALL_PATH/MasterDeploy-rust/deploy/public/site.template" \
+   /data/mdupdate/gateway-assets/
+chmod 600 /data/mdupdate/gateway-assets/*
+if [ ! -f /etc/mdupdate.env ]; then
+    MD_SECRET=$(python3 -c 'import secrets; print(secrets.token_hex(32))')
+    printf 'MD_UPDATE_SECRET=%s\n' "$MD_SECRET" > /etc/mdupdate.env
+    unset MD_SECRET
+    chmod 600 /etc/mdupdate.env
+fi
+systemctl daemon-reload
+systemctl enable --now mdupdate.service
+
+echo "======================================"
 echo "[SETUP] MasterDeploy işə salınır..."
 echo "======================================"
 # CRITICAL: DO NOT CHANGE THIS VOLUME MAPPING. IT MUST REMAIN /data/masterdeploy:/app/data TO PREVENT DATA LOSS DURING UPGRADES.
 docker run -d --name masterdeploy --restart always -p 3000:3000 \
+  --env-file /etc/mdupdate.env \
   -v /data/masterdeploy:/app/data \
-  -v /var/run/docker.sock:/var/run/docker.sock \
+  -v /data/mdupdate/control:/run/mdupdate \
+  -v /data/mdpublic/report:/run/mdpublic:ro \
+  -v /data/mdwg/control:/run/mdwg:ro \
   ghcr.io/kral14/server-repo-rust:latest
 
 IP_ADDR=$(curl -s ifconfig.me || echo "SERVER_IP")

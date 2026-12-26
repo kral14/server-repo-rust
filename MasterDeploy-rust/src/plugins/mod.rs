@@ -18,16 +18,181 @@ pub struct PluginInfo {
     pub description: String,
     pub installed: bool,
     pub version: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub runtime_state: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub status_message: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub checks: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub port_conflicts: Option<Vec<u16>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub progress_step: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub funnel_login_url: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct GatewayProvisionRequest {
+    pub mode: String,
+    #[serde(default)]
+    pub suffix: Option<String>,
+}
+
+pub fn validate_provision_request(req: &GatewayProvisionRequest) -> Result<(String, Option<String>), &'static str> {
+    let mode = req.mode.trim().to_ascii_lowercase();
+    if mode != "funnel" && mode != "direct" {
+        return Err("Yolverilməz rejim (yalnız funnel və ya direct).");
+    }
+    let suffix = match req.suffix.as_deref().map(str::trim) {
+        None | Some("") => None,
+        Some(raw) => {
+            let clean = raw.to_ascii_lowercase();
+            let valid_chars = clean
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'.');
+            if !valid_chars || !clean.contains('.') || clean.starts_with('.') || clean.ends_with('.') || clean.contains("..") || clean.len() > 200 {
+                return Err("Yolverilməz suffix formatı (məs: example.sslip.io).");
+            }
+            Some(clean)
+        }
+    };
+    Ok((mode, suffix))
+}
+
+async fn query_host_gateway_status() -> serde_json::Value {
+    let sock = crate::system::HOST_UPDATER_SOCKET;
+    if !std::path::Path::new(sock).exists() {
+        return serde_json::json!({
+            "state": "missing_helper",
+            "runtime_state": "missing_helper",
+            "step": "missing_helper",
+            "message": "Host köməkçisi (mdupdate.service) quraşdırılmayıb. Təmiz VM-də install.sh icra edin (web konteynerə raw docker.sock verilmir).",
+            "port_conflicts": [],
+            "funnel_login_url": serde_json::Value::Null,
+            "checks": { "host_helper": false }
+        });
+    }
+    let secret = std::env::var("MD_UPDATE_SECRET").unwrap_or_default();
+    if secret.trim().is_empty() {
+        return serde_json::json!({
+            "state": "missing_helper",
+            "runtime_state": "missing_helper",
+            "step": "missing_secret",
+            "message": "MD_UPDATE_SECRET təyin edilməyib.",
+            "port_conflicts": [],
+            "checks": { "host_helper": false }
+        });
+    }
+    let req = serde_json::json!({ "action": "gateway_status", "auth": secret.trim() });
+    match crate::system::send_host_updater_request(sock, &req).await {
+        Ok((200, body)) => body,
+        Ok((_code, body)) => serde_json::json!({
+            "state": "failed",
+            "runtime_state": "failed",
+            "step": "error",
+            "message": body["error"].as_str().unwrap_or("Host köməkçi xətası."),
+            "port_conflicts": [],
+            "checks": { "host_helper": false }
+        }),
+        Err(err) => serde_json::json!({
+            "state": "missing_helper",
+            "runtime_state": "missing_helper",
+            "step": "unreachable",
+            "message": err,
+            "port_conflicts": [],
+            "checks": { "host_helper": false }
+        }),
+    }
 }
 
 pub fn router() -> Router<AppState> {
     Router::new()
         .merge(wireguard::router())
         .route("/api/plugins", get(list_plugins))
+        .route("/api/plugins/mastergateway/status", get(get_mastergateway_status))
+        .route("/api/plugins/mastergateway/provision", post(provision_mastergateway))
+        .route("/api/plugins/mastergateway/funnel-login", post(start_mastergateway_funnel_login))
         .route("/api/plugins/:id/servers", get(get_plugin_servers))
         .route("/api/plugins/:id/install", post(install_plugin))
         .route("/api/plugins/:id/uninstall", post(uninstall_plugin))
         .nest("/api/plugins/postgres", postgres::postgres_router())
+}
+
+async fn get_mastergateway_status() -> Json<serde_json::Value> {
+    Json(query_host_gateway_status().await)
+}
+
+async fn provision_mastergateway(
+    State(state): State<AppState>,
+    Json(payload): Json<GatewayProvisionRequest>,
+) -> Result<(StatusCode, Json<serde_json::Value>), (StatusCode, String)> {
+    let (mode, suffix) = validate_provision_request(&payload)
+        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+    let sock = crate::system::HOST_UPDATER_SOCKET;
+    if !std::path::Path::new(sock).exists() {
+        return Err((
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Host köməkçisi (mdupdate.service) mövcud deyil. VM-də install.sh bootstrap icra edin.".to_string(),
+        ));
+    }
+    let secret = std::env::var("MD_UPDATE_SECRET").unwrap_or_default();
+    if secret.trim().is_empty() {
+        return Err((
+            StatusCode::SERVICE_UNAVAILABLE,
+            "MD_UPDATE_SECRET təyin edilməyib.".to_string(),
+        ));
+    }
+    let _ = crate::gateway::set_enabled(&state.db, true).await;
+    let mut req = serde_json::json!({
+        "action": "gateway_install",
+        "mode": mode,
+        "auth": secret.trim(),
+    });
+    if let Some(s) = suffix {
+        req["suffix"] = serde_json::json!(s);
+    }
+    let (code, body) = crate::system::send_host_updater_request(sock, &req)
+        .await
+        .map_err(|e| (StatusCode::BAD_GATEWAY, e))?;
+    let status = StatusCode::from_u16(code).unwrap_or(StatusCode::BAD_GATEWAY);
+    if status.is_success() {
+        Ok((status, Json(body)))
+    } else {
+        let msg = body["error"]
+            .as_str()
+            .or_else(|| body["message"].as_str())
+            .unwrap_or("Provisioning sorğusu rədd edildi.")
+            .to_string();
+        Err((status, msg))
+    }
+}
+
+async fn start_mastergateway_funnel_login() -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let sock = crate::system::HOST_UPDATER_SOCKET;
+    if !std::path::Path::new(sock).exists() {
+        return Err((
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Host köməkçisi (mdupdate.service) mövcud deyil.".to_string(),
+        ));
+    }
+    let secret = std::env::var("MD_UPDATE_SECRET").unwrap_or_default();
+    if secret.trim().is_empty() {
+        return Err((
+            StatusCode::SERVICE_UNAVAILABLE,
+            "MD_UPDATE_SECRET təyin edilməyib.".to_string(),
+        ));
+    }
+    let req = serde_json::json!({ "action": "gateway_funnel_login", "auth": secret.trim() });
+    let (code, body) = crate::system::send_host_updater_request(sock, &req)
+        .await
+        .map_err(|e| (StatusCode::BAD_GATEWAY, e))?;
+    let status = StatusCode::from_u16(code).unwrap_or(StatusCode::BAD_GATEWAY);
+    if status.is_success() {
+        Ok(Json(body))
+    } else {
+        Err((status, body["error"].as_str().unwrap_or("Tailscale girişi başlamadı.").to_string()))
+    }
 }
 
 // Hansı serverlərdə bu pluginin quraşdırıldığını qaytarır
@@ -88,16 +253,60 @@ async fn list_plugins(State(state): State<AppState>) -> Result<Json<Vec<PluginIn
             description: "Multi-tenant layihələr üçün avtomatik baza və təhlükəsizlik generatoru".to_string(),
             installed: false,
             version: "16-alpine".to_string(),
+            runtime_state: None,
+            status_message: None,
+            checks: None,
+            port_conflicts: None,
+            progress_step: None,
+            funnel_login_url: None,
         });
     }
 
+    let gw_status = if plugins_in_db.iter().any(|p| p.0 == "mastergateway") {
+        Some(query_host_gateway_status().await)
+    } else {
+        None
+    };
+
     for p in plugins_in_db.into_iter().filter(|p| p.0 != "cloudflare") {
+        let is_gw = p.0 == "mastergateway";
+        let gw = if is_gw { gw_status.as_ref() } else { None };
+        let runtime_state = gw.and_then(|v| {
+            v["runtime_state"]
+                .as_str()
+                .or_else(|| v["state"].as_str())
+                .map(str::to_string)
+        });
+        let status_message = gw.and_then(|v| v["message"].as_str().map(str::to_string));
+        let checks = gw.and_then(|v| {
+            if v["checks"].is_object() {
+                Some(v["checks"].clone())
+            } else {
+                None
+            }
+        });
+        let port_conflicts = gw.and_then(|v| {
+            v["port_conflicts"].as_array().map(|arr| {
+                arr.iter()
+                    .filter_map(|x| x.as_u64().and_then(|n| u16::try_from(n).ok()))
+                    .collect()
+            })
+        });
+        let progress_step = gw.and_then(|v| v["step"].as_str().map(str::to_string));
+        let funnel_login_url = gw.and_then(|v| v["funnel_login_url"].as_str().map(str::to_string));
+
         list.push(PluginInfo {
             id: p.0,
             name: p.1,
             description: p.2,
             installed: p.3 == 1,
             version: p.4,
+            runtime_state,
+            status_message,
+            checks,
+            port_conflicts,
+            progress_step,
+            funnel_login_url,
         });
     }
 
@@ -208,5 +417,59 @@ async fn uninstall_plugin(
         .await;
 
     Ok(Json(true))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validate_provision_request_accepts_valid_inputs() {
+        let (mode, suffix) = validate_provision_request(&GatewayProvisionRequest {
+            mode: " Funnel ".to_string(),
+            suffix: Some("".to_string()),
+        })
+        .unwrap();
+        assert_eq!(mode, "funnel");
+        assert_eq!(suffix, None);
+
+        let (mode, suffix) = validate_provision_request(&GatewayProvisionRequest {
+            mode: "direct".to_string(),
+            suffix: Some("Example.SSLIP.io".to_string()),
+        })
+        .unwrap();
+        assert_eq!(mode, "direct");
+        assert_eq!(suffix.as_deref(), Some("example.sslip.io"));
+    }
+
+    #[test]
+    fn validate_provision_request_rejects_invalid_mode_and_suffix() {
+        assert!(validate_provision_request(&GatewayProvisionRequest {
+            mode: "shell".to_string(),
+            suffix: None,
+        })
+        .is_err());
+
+        for bad in ["localhost", ".example.com", "example.com.", "a..b.com", "bad/host.com", "a b.com"] {
+            assert!(
+                validate_provision_request(&GatewayProvisionRequest {
+                    mode: "direct".to_string(),
+                    suffix: Some(bad.to_string()),
+                })
+                .is_err(),
+                "expected error for suffix={bad}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn query_host_gateway_status_reports_missing_helper_without_socket() {
+        let status = query_host_gateway_status().await;
+        assert!(
+            matches!(status["runtime_state"].as_str(), Some("missing_helper") | Some("failed")),
+            "unexpected status: {status}"
+        );
+        assert_eq!(status["checks"]["host_helper"].as_bool(), Some(false));
+    }
 }
 
