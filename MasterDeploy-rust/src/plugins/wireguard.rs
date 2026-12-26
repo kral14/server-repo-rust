@@ -47,13 +47,30 @@ async fn host(action: &str, endpoint: Option<std::net::Ipv4Addr>) -> Value {
         _ => missing,
     }
 }
+mod legacy;
+pub use legacy::restore_network;
 async fn status() -> Response {
+    if legacy::available() {
+        return legacy::status().await;
+    }
     match call(json!({"op":"status"})).await {
         Err((StatusCode::SERVICE_UNAVAILABLE, _)) => Ok(Json(host("wireguard_status", None).await)),
         other => other,
     }
 }
 async fn control(Json(action): Json<Action>) -> Response {
+    if legacy::available() {
+        if let Action::Install { endpoint: Some(ip) } = &action {
+            return legacy::install(*ip).await;
+        }
+        let msg = match action {
+            Action::Install { .. } => json!({"op":"install"}),
+            Action::Stop => json!({"op":"stop"}),
+            Action::Add { name } => json!({"op":"add","name":name}),
+            Action::Revoke { id } => json!({"op":"revoke","id":id}),
+        };
+        return legacy::request(msg).await;
+    }
     let data = match action {
         Action::Install { endpoint } => match call(json!({"op":"install"})).await {
             Err((StatusCode::SERVICE_UNAVAILABLE, _)) => {

@@ -52,6 +52,7 @@ async fn main() {
     tokio::spawn(git_watcher::git_polling_loop(pool.clone(), state.executor.clone(), state.deploy_queue.clone()));
 
     gateway::restore(&pool).await;
+    tokio::spawn(plugins::wireguard::restore_network());
     let app = create_app(state);
 
     let port: u16 = std::env::var("PORT")

@@ -27,6 +27,9 @@ function mountWireGuard(container) {
     const journal = el('pre');
     const setup=el('#wg-setup'),ip=el('#wg-ip');
     if (/^[0-9.]+$/.test(location.hostname)) ip.value=location.hostname;
+    const visibility=document.createElement('style');
+    visibility.textContent='#wg-card [hidden]{display:none!important}';
+    card.append(visibility);
     el('#wg-state').after(el('#wg-refresh'));
     let busy = false;
     async function api(data) {
@@ -77,16 +80,12 @@ function mountWireGuard(container) {
                 const missing=status.state==='missing_helper';
                 el('#wg-state').textContent=running?'Quraşdırılır…':missing?'Host yenilənməlidir':status.state==='failed'?'Quraşdırma alınmadı':'Quraşdırılmayıb';
                 journal.textContent=status.message||'';
-                if(missing){
-                    el('details').open=true;
-                    journal.textContent+='\nSSH terminalında bir dəfə icra edin (mövcud mdupdate.service üçün):\n'+
-                        'sudo sh -ec \'test -f /data/mdupdate/updater.py && test -f /etc/mdupdate.env || exit 1; docker run --rm --network none --entrypoint cat "$(docker inspect -f "{{.Image}}" masterdeploy)" /opt/mdupdate/updater.py > /data/mdupdate/updater.new; python3 -m py_compile /data/mdupdate/updater.new; cp /data/mdupdate/updater.py /data/mdupdate/updater.bak; chmod 700 /data/mdupdate/updater.new; mv /data/mdupdate/updater.new /data/mdupdate/updater.py; systemctl restart mdupdate.service\'';
-                }
                 el('#wg-error').textContent=running?'':status.message||'';
                 toggle.hidden=running||missing;
                 setup.hidden=toggle.hidden;
                 toggle.textContent=status.state==='failed'?'Yenidən cəhd et':'Quraşdır';
                 toggle.onclick=()=>{
+                    if(toggle.hidden || busy)return;
                     if(!ip.value.trim()){ip.focus();return;}
                     update({op:'install',endpoint:ip.value.trim()});
                 };
