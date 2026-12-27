@@ -65,10 +65,12 @@ window.addEventListener('popstate', async event=>{
     }
 });
 
-if (sessionStorage.getItem('active_tab') === 'app-details') {
-    const dashboard = document.getElementById('tab-dashboard');
-    if (dashboard) dashboard.style.display = 'none';
-}
+    if (sessionStorage.getItem('active_tab') === 'app-details') {
+        const dashboard = document.getElementById('tab-dashboard');
+        if (dashboard) dashboard.style.display = 'none';
+    }
+    // Fail-safe: if tab restore fails or switches to dashboard, unhide smoothly
+    setTimeout(() => document.documentElement.classList.remove('md-restoring-tab'), 1200);
 
 // Store only UI positions, never form values, log text or credentials.
 window.addEventListener('pagehide', () => {
@@ -227,10 +229,16 @@ async function resumeProject(appId) {
     const gateway = document.getElementById('gateway-panel');
     if (gateway && view.gateway) gateway.open = true;
     if (sub === 'settings' && view.section) {
-        const section = document.getElementById(view.section);
-        if (section?.matches('#subtab-settings .accordion-content') && section.style.display === 'none')
-            section.previousElementSibling?.click();
+        const navBtn = document.querySelector(`#subtab-settings .sv-nav button[aria-controls="${view.section}"]`);
+        if (navBtn) {
+            navBtn.click();
+        } else {
+            const section = document.getElementById(view.section);
+            if (section?.matches('#subtab-settings .accordion-content') && section.style.display === 'none')
+                section.previousElementSibling?.click();
+        }
     }
+    document.documentElement.classList.remove('md-restoring-tab');
     if (sub === 'logs' && view.live) switchLogPanel('live');
     const content = panel.querySelector('.subtab-content.active');
     if (content) content.scrollTop = view.top || 0;

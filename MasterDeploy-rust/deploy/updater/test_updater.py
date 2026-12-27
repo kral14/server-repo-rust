@@ -140,11 +140,23 @@ class UpdaterTests(unittest.TestCase):
         self.assertEqual(st["target_version"], "v1.0.192")
 
     def test_rollback_on_validation_failure(self):
+        import sqlite3
+        from contextlib import closing
+        db = self.ctrl / "masterdeploy.db"
+        for name, val in (("DB_FILE",db), ("RECOVERY_ROOT",self.ctrl / "snapshots")):
+            patch = mock.patch.object(updater, name, val)
+            patch.start()
+            self.addCleanup(patch.stop)
+        with closing(sqlite3.connect(db)) as con:
+            con.executescript("PRAGMA journal_mode=WAL;CREATE TABLE users(id INTEGER);CREATE TABLE mfa(uid INTEGER);INSERT INTO users VALUES(1);INSERT INTO mfa VALUES(1);CREATE TABLE original(id INTEGER);INSERT INTO original VALUES(42)")
         digest = "sha256:" + "c" * 64
         info = sample_inspect()
         calls = []
 
         def fake_run(args, timeout=180, check=True):
+            if args[:2] == ["docker", "create"]:
+                with closing(sqlite3.connect(db)) as con:
+                    con.executescript("DROP TABLE original; CREATE TABLE incompatible(id TEXT)")
             calls.append(args)
             m = mock.Mock(returncode=0, stdout="", stderr="")
             if args[:2] == ["docker", "inspect"] and args[2] == "masterdeploy":
@@ -159,16 +171,60 @@ class UpdaterTests(unittest.TestCase):
                 m.stdout = "users=1\n"
             return m
 
+        def fake_http(url, timeout=3):
+            return 204 if url.endswith("/_mfa_ready") else 200
+
         with mock.patch.object(updater, "resolve_ghcr_digest", return_value=digest), \
              mock.patch.object(updater, "run_cmd", side_effect=fake_run), \
+             mock.patch.object(updater, "http_status", side_effect=fake_http), \
              mock.patch.object(updater, "validate_rolled_out", side_effect=RuntimeError("synthetic health fail")):
             updater.perform_update("v1.0.192")
 
         st = updater.load_status()
         self.assertEqual(st["state"], "rolled_back")
+        self.assertTrue(st["database_restored"])
+        with closing(sqlite3.connect(db)) as con:
+            self.assertEqual(con.execute("SELECT * FROM original").fetchall(), [(42,)])
         self.assertEqual(st["backup_path"], "/data/masterdeploy/before-v1.0.192.db")
         self.assertTrue(any(c[:3] == ["docker", "rename", "masterdeploy-before-v1.0.192"] for c in calls))
         self.assertTrue(any(c[:3] == ["docker", "start", "masterdeploy"] for c in calls))
+
+        # Unhealthy rollback must honestly report rollback_unhealthy (not lie as rolled_back)
+        with mock.patch.object(updater, "resolve_ghcr_digest", return_value=digest), \
+             mock.patch.object(updater, "run_cmd", side_effect=fake_run), \
+             mock.patch.object(updater, "http_status", return_value=0), \
+             mock.patch.object(updater, "validate_rolled_out", side_effect=RuntimeError("synthetic health fail")), \
+             mock.patch.object(updater.time, "sleep", return_value=None):
+            updater.perform_update("v1.0.192")
+        st_bad = updater.load_status()
+        self.assertEqual(st_bad["state"], "failed")
+        self.assertEqual(st_bad["step"], "rollback_unhealthy")
+
+        calls.clear()
+        info["Id"] = "original-id"
+        def fail_rename(args, **kw):
+            if args[:3] == ["docker", "rename", "masterdeploy"]:
+                raise RuntimeError("name conflict")
+            if args[:3] == ["docker", "inspect", "--format"]:
+                return mock.Mock(stdout="/masterdeploy")
+            return fake_run(args, **kw)
+        with mock.patch.object(updater, "resolve_ghcr_digest", return_value=digest), mock.patch.object(updater, "run_cmd", side_effect=fail_rename), mock.patch.object(updater, "http_status", side_effect=lambda u: 204 if u.endswith("_mfa_ready") else 200):
+            updater.perform_update("v1.0.192")
+        self.assertEqual(updater.load_status()["state"], "rolled_back")
+        self.assertIn(["docker", "start", "masterdeploy"], calls)
+        self.assertFalse(any(c[:2] == ["docker", "rm"] for c in calls))
+
+    def test_initial_mfa_state(self):
+        import sqlite3
+        from contextlib import closing
+        path = self.ctrl / "blank.db"
+        with closing(sqlite3.connect(path)) as conn:
+            conn.executescript("CREATE TABLE users(id INTEGER);CREATE TABLE mfa(uid INTEGER)")
+            self.assertEqual(updater.expected_mfa_code(path), 403)
+            conn.executescript("INSERT INTO users VALUES(1);")
+            self.assertEqual(updater.expected_mfa_code(path), 403)
+            conn.executescript("INSERT INTO mfa VALUES(1);")
+            self.assertEqual(updater.expected_mfa_code(path), 204)
 
     def test_mask_text_redacts_secret(self):
         msg = updater.mask_text("boom test-hmac-secret-value-1234 Bearer abcdef123")
@@ -229,35 +285,101 @@ class UpdaterTests(unittest.TestCase):
         self.assertFalse(st["checks"]["port_80_free"])
         self.assertFalse(st["checks"]["port_443_free"])
 
-        # Ready state when funnel enabled and tailscale logged in
+        # Ready state when funnel enabled, tailscale logged in, funnel active, nginx conf loaded & report fresh
         def fake_ready_run(args, timeout=180, check=True):
             if args[:2] == ["docker", "info"]:
                 return mock.Mock(returncode=0, stdout="27.0.0\n", stderr="")
             if args[:3] == ["docker", "network", "inspect"]:
-                return mock.Mock(returncode=0, stdout="[]", stderr="")
+                return mock.Mock(returncode=0, stdout='[{"Gateway":"172.22.0.1"}]', stderr="")
             if args[:3] == ["systemctl", "is-active", "mdpublic.service"]:
                 return mock.Mock(returncode=0, stdout="active\n", stderr="")
-            if args[:2] == ["docker", "inspect"] and args[-1] in ("mdhttps", "md-links"):
+            if args[:3] == ["docker", "inspect", "--format"] and args[-1] in ("mdhttps", "md-links"):
                 return mock.Mock(returncode=0, stdout="running\n", stderr="")
-            if args[:4] == ["docker", "exec", "md-links", "tailscale"]:
-                return mock.Mock(returncode=0, stdout=json.dumps({"BackendState": "Running"}), stderr="")
+            if args[:3] == ["docker", "inspect", "mdhttps"] and "--format" in args:
+                return mock.Mock(returncode=0, stdout='{"md-vpn":{"IPAddress":"172.22.0.10"}}', stderr="")
+            if args[:3] == ["docker", "inspect", "mdhttps"]:
+                return mock.Mock(
+                    returncode=0,
+                    stdout=json.dumps([{
+                        "Mounts": [
+                            {"Destination": "/etc/letsencrypt"},
+                            {"Destination": "/etc/nginx/conf.d/mdpublic.conf"},
+                        ]
+                    }]),
+                    stderr="",
+                )
+            if args[:3] == ["docker", "inspect", "masterdeploy"]:
+                return mock.Mock(
+                    returncode=0,
+                    stdout=json.dumps([{
+                        "Mounts": [{"Destination": "/run/mdpublic"}],
+                        "Config": {"Env": ["MASTERDEPLOY_TRUSTED_PROXIES=172.22.0.10"]},
+                    }]),
+                    stderr="",
+                )
+            if args[:4] == ["docker", "exec", "mdhttps", "nginx"]:
+                return mock.Mock(returncode=0, stdout="/etc/letsencrypt/public-routes/active.conf\n", stderr="")
+            if args[:5] == ["docker", "exec", "md-links", "tailscale", "status"]:
+                return mock.Mock(
+                    returncode=0,
+                    stdout=json.dumps({"BackendState": "Running", "Self": {"DNSName": "gw.example.ts.net."}}),
+                    stderr="",
+                )
+            if args[:6] == ["docker", "exec", "md-links", "tailscale", "funnel", "status"]:
+                return mock.Mock(
+                    returncode=0,
+                    stdout=json.dumps({
+                        "Web": {"gw.example.ts.net:8443": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:19444"}}}},
+                        "AllowFunnel": {"gw.example.ts.net:8443": True},
+                    }),
+                    stderr="",
+                )
             return mock.Mock(returncode=1, stdout="", stderr="")
 
         with mock.patch.object(updater, "run_cmd", side_effect=fake_ready_run), \
              mock.patch.object(Path, "is_file", return_value=True), \
+             mock.patch.object(updater, "_check_report_fresh", return_value=(True, True, {"time": 9999999999})), \
              mock.patch.object(updater, "read_mdpublic_suffix", return_value="example.sslip.io"):
             st_ready = updater.collect_gateway_status()
         self.assertEqual(st_ready["runtime_state"], "ready")
+        self.assertEqual(st_ready["updater_version"], updater.UPDATER_VERSION)
+        self.assertIn("gateway_funnel_setup", st_ready["capabilities"])
         self.assertTrue(st_ready["checks"]["tailscale_logged_in"])
+        self.assertTrue(st_ready["checks"]["funnel_active"])
+        self.assertTrue(st_ready["checks"]["nginx_config_loaded"])
+        self.assertTrue(st_ready["checks"]["report_fresh"])
+        self.assertEqual(st_ready["funnel_slots"], [8443])
+
+        # Stale status.json must NOT report ready!
+        with mock.patch.object(updater, "run_cmd", side_effect=fake_ready_run), \
+             mock.patch.object(Path, "is_file", return_value=True), \
+             mock.patch.object(updater, "_check_report_fresh", return_value=(True, False, {"time": 100})), \
+             mock.patch.object(updater, "read_mdpublic_suffix", return_value="example.sslip.io"):
+            st_stale = updater.collect_gateway_status()
+        self.assertNotEqual(st_stale["runtime_state"], "ready")
+
+        # Logged in to Tailscale, but Funnel NOT active -> funnel_setup_required
+        def fake_no_funnel_run(args, timeout=180, check=True):
+            if args[:6] == ["docker", "exec", "md-links", "tailscale", "funnel", "status"]:
+                return mock.Mock(returncode=0, stdout="{}", stderr="")
+            return fake_ready_run(args, timeout, check)
+
+        with mock.patch.object(updater, "run_cmd", side_effect=fake_no_funnel_run), \
+             mock.patch.object(Path, "is_file", return_value=True), \
+             mock.patch.object(updater, "_check_report_fresh", return_value=(True, True, {"time": 9999999999})), \
+             mock.patch.object(updater, "read_mdpublic_suffix", return_value="example.sslip.io"):
+            st_fsetup = updater.collect_gateway_status()
+        self.assertEqual(st_fsetup["runtime_state"], "funnel_setup_required")
 
         # Provider login required when funnel enabled and tailscale not running
         def fake_login_req_run(args, timeout=180, check=True):
-            if args[:4] == ["docker", "exec", "md-links", "tailscale"]:
+            if args[:5] == ["docker", "exec", "md-links", "tailscale", "status"]:
                 return mock.Mock(returncode=0, stdout=json.dumps({"BackendState": "NeedsLogin"}), stderr="")
             return fake_ready_run(args, timeout, check)
 
         with mock.patch.object(updater, "run_cmd", side_effect=fake_login_req_run), \
              mock.patch.object(Path, "is_file", return_value=True), \
+             mock.patch.object(updater, "_check_report_fresh", return_value=(True, True, {"time": 9999999999})), \
              mock.patch.object(updater, "read_mdpublic_suffix", return_value="example.sslip.io"):
             st_login = updater.collect_gateway_status()
         self.assertEqual(st_login["runtime_state"], "provider_login_required")
@@ -286,7 +408,7 @@ class UpdaterTests(unittest.TestCase):
         calls = []
         assets = self.ctrl / "assets"
         assets.mkdir()
-        for fname in ("controller.py", "funnel.py", "remote.py", "site.template"):
+        for fname in ("controller.py", "funnel.py", "remote.py", "site.template", "include.conf"):
             (assets / fname).write_text("# fixture\n", encoding="utf-8")
 
         def fake_run(args, timeout=180, check=True):
@@ -296,9 +418,24 @@ class UpdaterTests(unittest.TestCase):
             if args == ["ss", "-tlnp"]:
                 return mock.Mock(returncode=0, stdout='LISTEN 0 4096 *:80 *:* users:(("caddy",pid=1,fd=1))\n', stderr="")
             if args[:3] == ["docker", "network", "inspect"]:
-                return mock.Mock(returncode=0, stdout="[]", stderr="")
-            if args[:2] == ["docker", "inspect"] and args[-1] in ("mdhttps", "md-links"):
+                return mock.Mock(returncode=0, stdout='[{"Gateway":"172.24.0.1"}]', stderr="")
+            if args[:3] == ["docker", "inspect", "--format"] and args[-1] in ("mdhttps", "md-links"):
                 return mock.Mock(returncode=0, stdout="running\n", stderr="")
+            if args[:3] == ["docker", "inspect", "mdhttps"] and "--format" not in args:
+                return mock.Mock(
+                    returncode=0,
+                    stdout=json.dumps([{
+                        "Mounts": [
+                            {"Destination": "/etc/letsencrypt"},
+                            {"Destination": "/etc/nginx/conf.d/mdpublic.conf"},
+                        ]
+                    }]),
+                    stderr="",
+                )
+            if args[:3] == ["docker", "inspect", "mdhttps"] and "--format" in args:
+                return mock.Mock(returncode=0, stdout='{"md-vpn":{"IPAddress":"172.24.0.10"}}', stderr="")
+            if args[:4] == ["docker", "exec", "mdhttps", "nginx"]:
+                return mock.Mock(returncode=0, stdout="/etc/letsencrypt/public-routes/active.conf\n", stderr="")
             if args[:4] == ["docker", "exec", "md-links", "tailscale"]:
                 return mock.Mock(returncode=0, stdout=json.dumps({"BackendState": "NeedsLogin"}), stderr="")
             if args[:3] == ["systemctl", "is-active", "mdpublic.service"]:
@@ -373,6 +510,8 @@ class UpdaterTests(unittest.TestCase):
         def fake_login(args, timeout=180, check=True):
             if args[:2] == ["docker", "inspect"]:
                 return mock.Mock(returncode=0, stdout="running\n", stderr="")
+            if args[:5] == ["docker", "exec", "md-links", "tailscale", "status"]:
+                return mock.Mock(returncode=0, stdout=json.dumps({"BackendState": "NeedsLogin"}), stderr="")
             return mock.Mock(
                 returncode=0,
                 stdout="",
@@ -384,6 +523,97 @@ class UpdaterTests(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertEqual(body["state"], "provider_login_required")
         self.assertEqual(body["auth_url"], "https://login.tailscale.com/a/12345abcde")
+
+        # Post-login Funnel setup configures all backend ports without touching host 80/443
+        configured = []
+        funnel_state = {}
+
+        def fake_funnel_setup(args, timeout=180, check=True):
+            if args[:2] == ["docker", "inspect"]:
+                return mock.Mock(returncode=0, stdout="running\n", stderr="")
+            if args[:5] == ["docker", "exec", "md-links", "tailscale", "status"]:
+                return mock.Mock(
+                    returncode=0,
+                    stdout=json.dumps({"BackendState": "Running", "Self": {"DNSName": "gw.example.ts.net."}}),
+                    stderr="",
+                )
+            if args[:6] == ["docker", "exec", "md-links", "tailscale", "funnel", "--bg"]:
+                configured.append(args)
+                port = args[6].split("=")[1]
+                proxy = args[7]
+                funnel_state[f"gw.example.ts.net:{port}"] = proxy
+                return mock.Mock(returncode=0, stdout="", stderr="")
+            if args[:6] == ["docker", "exec", "md-links", "tailscale", "funnel", "status"]:
+                return mock.Mock(
+                    returncode=0,
+                    stdout=json.dumps({
+                        "Web": {k: {"Handlers": {"/": {"Proxy": v}}} for k, v in funnel_state.items()},
+                        "AllowFunnel": {k: True for k in funnel_state},
+                    }),
+                    stderr="",
+                )
+            return mock.Mock(returncode=1, stdout="", stderr="")
+
+        with mock.patch.object(updater, "run_cmd", side_effect=fake_funnel_setup):
+            res = updater.configure_tailscale_funnel()
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["slots"], [443, 8443, 10000])
+        self.assertEqual(len(configured), 3)
+
+        # Mutual exclusion between update and gateway_install
+        with updater.STATE_LOCK:
+            updater.UPDATE_RUNNING = True
+        try:
+            code, _ = updater.handle_request({"action": "gateway_install", "auth": "test-hmac-secret-value-1234", "mode": "funnel"})
+            self.assertEqual(code, 409)
+        finally:
+            with updater.STATE_LOCK:
+                updater.UPDATE_RUNNING = False
+
+        # _build_mdhttps_run_args mounts include.conf and omits 80/443 in funnel mode
+        f_args = updater._build_mdhttps_run_args("funnel")
+        self.assertIn("/data/mdpublic/include.conf:/etc/nginx/conf.d/mdpublic.conf:ro", f_args)
+        self.assertNotIn("80:80", f_args)
+        self.assertNotIn("443:443", f_args)
+
+
+    def test_direct_acme_has_exclusive_port_80(self):
+        args = updater._build_mdhttps_run_args("direct")
+        self.assertIn("443:443", args)
+        self.assertNotIn("80:80", args)
+
+    def test_gateway_repair_and_uninstall_actions(self):
+        updater.GATEWAY_RUNNING = False
+        with mock.patch.object(updater, "perform_gateway_install") as mock_install:
+            code, body = updater.handle_request({
+                "action": "gateway_repair",
+                "auth": "test-hmac-secret-value-1234",
+                "mode": "funnel",
+            })
+            self.assertEqual(code, 202)
+            self.assertEqual(body["state"], "installing")
+            updater.GATEWAY_RUNNING = False
+
+        # Reject invalid extra fields on gateway_uninstall
+        code_bad, _ = updater.handle_request({
+            "action": "gateway_uninstall",
+            "auth": "test-hmac-secret-value-1234",
+            "purge": True,
+        })
+        self.assertEqual(code_bad, 400)
+
+        with mock.patch.object(updater, "perform_gateway_uninstall") as mock_uninst:
+            code_u, body_u = updater.handle_request({
+                "action": "gateway_uninstall",
+                "auth": "test-hmac-secret-value-1234",
+            })
+            self.assertEqual(code_u, 202)
+            self.assertEqual(body_u["state"], "uninstalling")
+            updater.GATEWAY_RUNNING = False
+
+        self.assertIn("gateway_repair", updater.CAPABILITIES)
+        self.assertIn("gateway_uninstall", updater.CAPABILITIES)
+        self.assertIn("include.conf", updater.REQUIRED_GATEWAY_ASSETS)
 
 
 if __name__ == "__main__":

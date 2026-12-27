@@ -523,12 +523,12 @@ pub fn build_updater_inspect_format() -> &'static str {
 pub fn build_updater_script(current_image_id: &str, host_port: &str, image: &str) -> String {
     if !current_image_id.is_empty() {
         format!(
-            "sleep 3 && docker stop masterdeploy && docker rm masterdeploy && (docker rmi -f {} || true) && docker run -d --name masterdeploy --restart always -p {}:3000 -v /data/masterdeploy:/app/data -v /var/run/docker.sock:/var/run/docker.sock -v ~/.ssh:/root/.ssh -e PORT=3000 '{}' && docker image prune -f",
+            "sleep 3 && docker stop masterdeploy && docker rm masterdeploy && (docker rmi -f {} || true) && docker run -d --name masterdeploy --restart always -p {}:3000 -v /data/masterdeploy:/app/data -v ~/.ssh:/root/.ssh -e PORT=3000 '{}' && docker image prune -f",
             current_image_id, host_port, image
         )
     } else {
         format!(
-            "sleep 3 && docker stop masterdeploy && docker rm masterdeploy && docker run -d --name masterdeploy --restart always -p {}:3000 -v /data/masterdeploy:/app/data -v /var/run/docker.sock:/var/run/docker.sock -v ~/.ssh:/root/.ssh -e PORT=3000 '{}' && docker image prune -f",
+            "sleep 3 && docker stop masterdeploy && docker rm masterdeploy && docker run -d --name masterdeploy --restart always -p {}:3000 -v /data/masterdeploy:/app/data -v ~/.ssh:/root/.ssh -e PORT=3000 '{}' && docker image prune -f",
             host_port, image
         )
     }
@@ -601,18 +601,38 @@ pub async fn send_host_updater_request(
 }
 
 pub async fn get_system_update_status() -> Json<serde_json::Value> {
+    let helper_present = std::path::Path::new(HOST_UPDATER_SOCKET).exists();
+    let has_secret = !std::env::var("MD_UPDATE_SECRET").unwrap_or_default().trim().is_empty();
+    let recovery_hint = if !helper_present {
+        Some("Host köməkçisi (/run/mdupdate/control.sock) əlçatmazdır. Təhlükəsiz yeniləmə və rollback üçün hostda 'sudo bash install.sh --migrate' icra edin (web konteynerinə docker.sock verilmir).")
+    } else if !has_secret {
+        Some("MD_UPDATE_SECRET mühit dəyişəni əksikdir. Konteyneri '--env-file /etc/mdupdate.env' ilə yenidən başladın.")
+    } else {
+        None
+    };
     if let Ok(text) = tokio::fs::read_to_string(HOST_UPDATER_STATUS).await {
         if let Ok(mut val) = serde_json::from_str::<serde_json::Value>(&text) {
             if let Some(obj) = val.as_object_mut() {
                 obj.insert("mode".to_string(), serde_json::json!("host_updater"));
+                obj.insert("host_helper_present".to_string(), serde_json::json!(helper_present));
+                obj.insert("helper_available".to_string(), serde_json::json!(helper_present && has_secret));
+                obj.insert("migration_required".to_string(), serde_json::json!(!helper_present || !has_secret));
+                if let Some(hint) = recovery_hint {
+                    obj.insert("recovery_hint".to_string(), serde_json::json!(hint));
+                }
             }
             return Json(val);
         }
     }
     Json(serde_json::json!({
-        "mode": if std::path::Path::new(HOST_UPDATER_SOCKET).exists() { "host_updater" } else { "direct" },
-        "state": "idle",
-        "step": "idle"
+        "mode": if helper_present && has_secret { "host_updater" } else { "missing_helper" },
+        "host_helper_present": helper_present,
+        "helper_available": helper_present && has_secret,
+        "migration_required": !helper_present || !has_secret,
+        "recovery_hint": recovery_hint,
+        "message": recovery_hint.unwrap_or("Yeniləmə gözlənilmir."),
+        "state": if helper_present && has_secret { "idle" } else { "missing_helper" },
+        "step": if helper_present && has_secret { "idle" } else { "missing_helper" }
     }))
 }
 
@@ -657,6 +677,30 @@ pub async fn trigger_system_update(
             .unwrap_or("Host updater sorğunu rədd etdi.")
             .to_string();
         return Err((status, err_msg));
+    }
+
+    let _ = &state;
+    Err((
+        StatusCode::SERVICE_UNAVAILABLE,
+        format!(
+            "Host köməkçisi (mdupdate.service) quraşdırılmayıb. '{}' yeniləməsi üçün raw docker.sock istifadə olunmur; əvvəlcə install.sh və ya lokal setup_assistant ilə mdupdate.service qurun.",
+            version
+        ),
+    ))
+}
+
+#[allow(dead_code)]
+async fn _legacy_manifest_check_unused(
+    state: AppState,
+    version: String,
+) -> Result<StatusCode, (StatusCode, String)> {
+    // Təhlükəsizlik: web konteynerindən birbaşa docker.sock ilə yeniləmə icra edilmir.
+    // Bütün yeniləmələr backup + digest + avtomatik rollback üçün host helper-dən keçməlidir.
+    if !std::path::Path::new(HOST_UPDATER_SOCKET).exists() {
+        return Err((
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Host köməkçisi (mdupdate.service) əlçatmazdır (/run/mdupdate/control.sock). Məlumatların qorunması və avtomatik rollback üçün hostda 'sudo bash install.sh --migrate' icra edin.".to_string(),
+        ));
     }
 
     let image = format!("ghcr.io/kral14/server-repo-rust:{}", version);
@@ -762,13 +806,11 @@ pub async fn trigger_system_update(
                 }
             }
 
-            let script = build_updater_script(&current_image_id, &host_port, &image);
-
-            let _ = std::process::Command::new("docker")
-                .args(["run", "-d", "--rm", "--name", "masterdeploy-updater", "-v", "/var/run/docker.sock:/var/run/docker.sock", &image, "sh", "-c", &script])
-                .spawn();
-
-            Ok(StatusCode::OK)
+            let _ = (current_image_id, host_port);
+            Err((
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Raw docker.sock yeniləyici deaktiv edilib. mdupdate.service istifadə edin.".to_string(),
+            ))
         }
         Ok(out) => {
             let stderr = String::from_utf8_lossy(&out.stderr);
@@ -901,6 +943,7 @@ mod tests {
         assert!(!build_updater_inspect_format().contains("{{.Id}}"));
         let script = build_updater_script("sha256:abc", "3000", "ghcr.io/kral14/server-repo-rust:v1.0.188");
         assert!(script.contains("-v /data/masterdeploy:/app/data"));
+        assert!(!script.contains("docker.sock"));
         assert!(script.contains("docker rmi -f sha256:abc"));
     }
 

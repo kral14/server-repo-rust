@@ -72,38 +72,50 @@ pub async fn git_polling_loop(
     deploy_queue: std::sync::Arc<crate::deploy_queue::DeployQueueManager>,
 ) {
     println!("[INFO] Git Auto-Deploy Polling Service is running... 🕵️");
-    let mut _loop_tick: u64 = 0;
+    let mut loop_tick: u64 = 0;
     loop {
         tokio::time::sleep(tokio::time::Duration::from_secs(30)).await;
-        _loop_tick += 1;
+        loop_tick = loop_tick.wrapping_add(1);
 
-        // 1. Köhnə deployment loqlarının tənzimlənə bilən həddə əsasən avtomatik təmizlənməsi
-        let autoclean_enabled: String = sqlx::query_scalar("SELECT value FROM settings WHERE key = 'bg_autoclean_enabled'")
-            .fetch_optional(&db).await.unwrap_or_default().unwrap_or_else(|| "1".to_string());
+        // Bütün arxa-plan ayarlarını 1 tək SQL sorğusu ilə oxuyuruq (N+1 qarşısı alınır)
+        let cfg_rows: Vec<(String, String)> = sqlx::query_as(
+            "SELECT key, value FROM settings WHERE key IN ('bg_autoclean_enabled', 'bg_autoclean_days', 'bg_autodeploy_enabled', 'github_token')"
+        )
+        .fetch_all(&db)
+        .await
+        .unwrap_or_default();
+        let cfg_get = |k: &str| -> Option<&str> {
+            cfg_rows.iter().find(|(key, _)| key == k).map(|(_, v)| v.as_str())
+        };
 
-        if autoclean_enabled == "1" || autoclean_enabled == "true" {
-            let autoclean_days_str: String = sqlx::query_scalar("SELECT value FROM settings WHERE key = 'bg_autoclean_days'")
-                .fetch_optional(&db).await.unwrap_or_default().unwrap_or_else(|| "30".to_string());
-            let days: i32 = autoclean_days_str.parse().unwrap_or(30);
-            let query_str = format!("DELETE FROM deployments WHERE created_at < datetime('now', '-{} days')", days);
-            let _ = sqlx::query(&query_str).execute(&db).await;
+        // 1. Köhnə loqların təmizlənməsi: hər 30 san (gündə 2880 dəfə) deyil, saatda 1 dəfə
+        if loop_tick == 1 || loop_tick % 120 == 0 {
+            let autoclean_enabled = cfg_get("bg_autoclean_enabled").unwrap_or("1");
+            if autoclean_enabled == "1" || autoclean_enabled == "true" {
+                let days: i32 = cfg_get("bg_autoclean_days")
+                    .and_then(|s| s.parse().ok())
+                    .unwrap_or(30)
+                    .clamp(1, 3650);
+                let query_str = format!("DELETE FROM deployments WHERE created_at < datetime('now', '-{} days')", days);
+                let _ = sqlx::query(&query_str).execute(&db).await;
 
-            // 1 ay saxlama qaydası: 30 gündən köhnə fəaliyyət loqlarını avtomatik təmizləyirik
-            let act_query = format!("DELETE FROM activity_logs WHERE created_at < datetime('now', '-{} days')", days);
-            let _ = sqlx::query(&act_query).execute(&db).await;
+                let act_query = format!("DELETE FROM activity_logs WHERE created_at < datetime('now', '-{} days')", days);
+                let _ = sqlx::query(&act_query).execute(&db).await;
+            }
         }
 
-
-        // 2. Qlobal Auto-Deploy Yoxlanışı: Əgər qlobal olaraq söndürülübsə, resurs sərf etmədən ötürürük
-        let autodeploy_global_enabled: String = sqlx::query_scalar("SELECT value FROM settings WHERE key = 'bg_autodeploy_enabled'")
-            .fetch_optional(&db).await.unwrap_or_default().unwrap_or_else(|| "1".to_string());
-
+        // 2. Qlobal Auto-Deploy Yoxlanışı: söndürülübsə sıfır əlavə SQL/proses
+        let autodeploy_global_enabled = cfg_get("bg_autodeploy_enabled").unwrap_or("1");
         if autodeploy_global_enabled != "1" && autodeploy_global_enabled != "true" {
             continue;
         }
 
-        let apps = match crate::applications::fetch_applications_where(&db, "WHERE auto_deploy_enabled = 1").await {
-
+        // Yalnız vaxtı çatmış tətbiqləri 1 tək SQL sorğusu ilə seçirik (100 app-da 200+ sorğu -> 1 sorğu!)
+        let apps = match crate::applications::fetch_applications_where(
+            &db,
+            "WHERE auto_deploy_enabled = 1 AND status NOT IN ('deploying','building','queued') \
+             AND (last_auto_deploy_check IS NULL OR (julianday('now') - julianday(last_auto_deploy_check)) * 1440.0 >= MAX(COALESCE(auto_deploy_interval, 15), 1))"
+        ).await {
             Ok(list) => list,
             Err(e) => {
                 eprintln!("[ERROR] Polling loop DB error: {}", e);
@@ -111,24 +123,13 @@ pub async fn git_polling_loop(
             }
         };
 
+        if apps.is_empty() {
+            continue;
+        }
+        let token_str = cfg_get("github_token");
+
         for app in apps {
             if should_skip_autodeploy_status(&app.status) {
-                continue;
-            }
-
-            let interval_mins = app.auto_deploy_interval.unwrap_or(15).max(1);
-            let should_check: bool = match sqlx::query_as::<_, (i32,)>(
-                "SELECT CASE WHEN last_auto_deploy_check IS NULL OR (julianday('now') - julianday(last_auto_deploy_check)) * 1440.0 >= ? THEN 1 ELSE 0 END FROM applications WHERE id = ?"
-            )
-            .bind(interval_mins)
-            .bind(&app.id)
-            .fetch_one(&db)
-            .await {
-                Ok((val,)) => val == 1,
-                Err(_) => true,
-            };
-
-            if !should_check {
                 continue;
             }
 
@@ -199,18 +200,16 @@ pub async fn git_polling_loop(
                     continue;
                 }
 
-                let gh_token: Option<(String,)> = sqlx::query_as("SELECT value FROM settings WHERE key = 'github_token'")
-                    .fetch_optional(&db)
-                    .await
-                    .unwrap_or_default();
-
-                let token_str = gh_token.as_ref().map(|t| t.0.as_str());
                 let final_repo_url = crate::utils::format_github_repo_url(&app.repo_url, token_str);
 
                 let mut _git_key_guard: Option<crate::ssh::TempKeyGuard> = None;
                 let mut cmd = tokio::process::Command::new("git");
                 cmd.kill_on_drop(true);
                 cmd.env("GIT_TERMINAL_PROMPT", "0");
+                cmd.env("GCM_INTERACTIVE", "never");
+                cmd.env("GIT_ASKPASS", "");
+                cmd.env("SSH_ASKPASS", "");
+                cmd.env("SSH_ASKPASS_REQUIRE", "never");
                 if final_repo_url.starts_with("git@") || final_repo_url.starts_with("ssh://") {
                     if let Some((guard, ssh_cmd)) = crate::ssh::prepare_git_ssh_env(&db, &app.server_id, "git_check").await {
                         cmd.env("GIT_SSH_COMMAND", ssh_cmd);
@@ -263,7 +262,7 @@ pub async fn git_polling_loop(
                                         let _ = run_autodeploy_trigger(&db, &executor, &deploy_queue, &app, &remote_sha).await;
                                     }
                                      _ => {
-                                         if _loop_tick % 120 == 0 {
+                                         if loop_tick % 120 == 0 {
                                              add_activity_log_pro(&db, &format!("[Auto-Deploy] '{}' yoxlanıldı. Yenilik yoxdur.", app.name), "info", Some("Auto-Deploy"), Some("system"), Some(&app.id), None).await;
                                          }
                                      }

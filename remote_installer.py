@@ -11,6 +11,48 @@ import urllib.error
 # Import GUI and colors
 from installer_gui import RemoteInstallerGUI, BTN_CHECK, BTN_PREP, BTN_PANEL, BTN_ALL, BTN_REBOOT, BTN_CLEAN, ACCENT_COLOR, ENTRY_BG
 
+
+def remote_panel_script(port, token="", swap=None):
+    """Send only the installer and its required assets via SSH stdin."""
+    import base64
+    import shlex
+    from pathlib import Path
+
+    port = int(port)
+    if not 1 <= port <= 65535:
+        raise ValueError("Port 1–65535 aralığında olmalıdır")
+    args = ""
+    if swap is not None:
+        size = int(swap)
+        if size < 0:
+            raise ValueError("Swap ölçüsü yanlışdır")
+        args = f" --swap={size}"
+    base = Path(__file__).resolve().parent
+    deploy = "MasterDeploy-rust/deploy/"
+    paths = ["install.sh", deploy+"updater/updater.py", deploy+"updater/mdupdate.service"]
+    paths.extend(deploy+"public/"+name for name in (
+        "controller.py", "funnel.py", "remote.py", "site.template", "include.conf"))
+    lines = [
+        "set -euo pipefail", "umask 077", 'stage=$(mktemp -d)',
+        """trap 'rm -rf -- "$stage"' EXIT""",
+        'mkdir -p "$stage"/MasterDeploy-rust/deploy/{updater,public}',
+    ]
+    for name in paths:
+        data = (base / name).read_bytes().replace(b"\r\n", b"\n")
+        encoded = base64.b64encode(data).decode("ascii")
+        lines.extend([f"""base64 -d > "$stage/{name}" <<'MD_ASSET'""", encoded, "MD_ASSET"])
+    prefix = ""
+    auth = ""
+    if token:
+        if "\n" in token or "\r" in token:
+            raise ValueError("Token formatı yanlışdır")
+        prefix = "printf '%s\\n' " + shlex.quote(token) + " | "
+        auth = " --ghcr-stdin"
+    lines.append(f'{prefix}sudo -n env MASTERDEPLOY_PORT={port} bash "$stage/install.sh" '
+                 f'--local --migrate --path="$stage"{args}{auth}' + ("" if token else " </dev/null"))
+    return "\n".join(lines) + "\n"
+
+
 class RemoteInstallerLogic:
     def __init__(self):
         self.gui = None  # GUI işə düşəndə özünü bura bağlayacaq
@@ -439,27 +481,19 @@ class RemoteInstallerLogic:
         if not token:
             self.log_remote("❌ Yeniləmə ləğv edildi: GitHub Token daxil edilmədi.")
             return
-        cmd = f"""
-echo '{token}' | sudo docker login ghcr.io -u oauth2 --password-stdin && \
-sudo docker pull ghcr.io/kral14/server-repo-rust:latest && \
-sudo docker stop masterdeploy 2>/dev/null || true && \
-sudo docker rm masterdeploy 2>/dev/null || true && \
-sudo docker run -d --name masterdeploy --restart always \
-    -p {panel_port}:3000 \
-    -v /var/run/docker.sock:/var/run/docker.sock \
-    -v /data/masterdeploy:/app/data \
-    -v ~/.ssh:/root/.ssh \
-    ghcr.io/kral14/server-repo-rust:latest && \
-echo '✅ MasterDeploy uğurla yeniləndi!'
-"""
+        try:
+            cmd = remote_panel_script(panel_port, token)
+        except (OSError, ValueError) as exc:
+            self.log_remote(f"Quraşdırma paketi hazırlanmadı: {exc}")
+            return
 
         def task():
-            ssh_cmd = ["ssh", "-o", "StrictHostKeyChecking=no", "-o", "ConnectTimeout=30",
-                       "-i", key_path, f"{user}@{ip}", cmd]
+            ssh_cmd = ["ssh", "-o", "StrictHostKeyChecking=accept-new", "-o", "ConnectTimeout=30",
+                       "-i", key_path, f"{user}@{ip}", "bash -s"]
             creationflags = subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0
-            proc = subprocess.run(ssh_cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                  encoding='utf-8', errors='replace', creationflags=creationflags)
-            self.log_remote(proc.stdout)
+            proc = subprocess.run(ssh_cmd, input=cmd.encode("utf8"), stdout=subprocess.PIPE,
+                                  stderr=subprocess.STDOUT, creationflags=creationflags)
+            self.log_remote(proc.stdout.decode("utf8", errors="replace"))
             if proc.returncode == 0:
                 self.log_remote("🎉 MasterDeploy uğurla yeniləndi!")
             else:
@@ -1018,20 +1052,31 @@ sudo ufw allow {panel_p}/tcp 2>/dev/null || true;
 sudo ufw allow 5432/tcp 2>/dev/null || true;
 sudo iptables -I DOCKER-USER 1 -p tcp --dport 5432 -j ACCEPT 2>/dev/null || true;
 sudo ufw --force enable 2>/dev/null || true;
+sudo docker network inspect md-vpn >/dev/null 2>&1 || sudo docker network create md-vpn;
+sudo mkdir -p /data/mdupdate/control /data/mdupdate/gateway-assets /data/mdpublic/report /data/mdwg/control /data/mdhttps/public-routes /data/mdhttps/tunnels /data/md-links;
+sudo chmod 711 /data/mdupdate/control;
+if [ ! -f /etc/mdupdate.env ]; then
+    MD_SEC=$(python3 -c 'import secrets; print(secrets.token_hex(32))');
+    printf 'MD_UPDATE_SECRET=%s\n' "$MD_SEC" | sudo tee /etc/mdupdate.env >/dev/null;
+    sudo chmod 600 /etc/mdupdate.env;
+fi;
 sudo docker stop masterdeploy 2>/dev/null || true;
 sudo docker rm masterdeploy 2>/dev/null || true;
 echo 'GHCR login olunur...';
 echo '{token}' | sudo docker login ghcr.io -u oauth2 --password-stdin;
 echo 'GHCR-dan imic çəkilir...';
 sudo docker pull ghcr.io/kral14/server-repo-rust:latest;
-sudo docker run -d --name masterdeploy --restart always \\
+sudo docker run -d --name masterdeploy --restart always --network md-vpn \\
     -p {panel_p}:3000 \\
-    -v /var/run/docker.sock:/var/run/docker.sock \\
+    --env-file /etc/mdupdate.env \\
+    -e MASTERDEPLOY_TRUST_PROXY=1 \\
     -v /data/masterdeploy:/app/data \\
-    -v ~/.ssh:/root/.ssh \\
+    -v /data/mdupdate/control:/run/mdupdate \\
+    -v /data/mdpublic/report:/run/mdpublic:ro \\
+    -v /data/mdwg/control:/run/mdwg:ro \\
     -e PORT=3000 \\
     ghcr.io/kral14/server-repo-rust:latest;
-echo '✅ MasterDeploy Paneli Quraşdırıldı! Port: {panel_p}';
+echo '✅ MasterDeploy Paneli Quraşdırıldı (docker.sock olmadan)! Port: {panel_p}';
 """
 
     def get_cmd_all(self, swap_gb, panel_p, port_p):
@@ -1191,13 +1236,21 @@ fi;
         portainer_port = self.gui.portainer_port_entry.get().strip() or "9000"
         
         self.save_config()
-        cmd = cmd_func(swap_gb, panel_port, portainer_port).replace('\r\n', '\n')
+        if cmd_func in (self.get_cmd_panel, self.get_cmd_all):
+            try:
+                token = self.gui.token_var.get().strip() if hasattr(self.gui, "token_var") else ""
+                cmd = remote_panel_script(panel_port, token, swap_gb if cmd_func == self.get_cmd_all else None)
+            except (OSError, ValueError) as exc:
+                self.log_remote(f"Quraşdırma paketi hazırlanmadı: {exc}")
+                return
+        else:
+            cmd = cmd_func(swap_gb, panel_port, portainer_port).replace('\r\n', '\n')
         
         self.log_remote(f"\n--- Əməliyyat Başladı: {user}@{ip} ---")
         self.gui.toggle_remote_buttons(tk.DISABLED)
         
         def task():
-            ssh_cmd = ["ssh", "-o", "StrictHostKeyChecking=no", "-o", "ConnectTimeout=30", "-i", key_path, f"{user}@{ip}", f"bash -s"]
+            ssh_cmd = ["ssh", "-o", "StrictHostKeyChecking=accept-new", "-o", "ConnectTimeout=30", "-i", key_path, f"{user}@{ip}", f"bash -s"]
             try:
                 creationflags = subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0
                 proc = subprocess.Popen(ssh_cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, creationflags=creationflags)

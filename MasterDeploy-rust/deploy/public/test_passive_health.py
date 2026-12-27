@@ -66,6 +66,7 @@ class PassiveHealthTests(unittest.TestCase):
             mock.patch.object(controller, "STATE_PATH", self.report / "state.json"),
             mock.patch.object(controller, "DB", f"file:{self.db_path}?mode=ro"),
             mock.patch.object(controller, "edge_settings", return_value={}),
+            mock.patch.object(controller, "resolve_auth_upstream", return_value="http://127.0.0.1:19999"),
             mock.patch.object(controller, "apply", return_value=None),
             mock.patch.object(funnel, "available", return_value={}),
         ]
@@ -278,7 +279,7 @@ class PassiveHealthTests(unittest.TestCase):
             .replace("@REV@", "r1")
             .replace("@PRIMARY@", "127.0.0.1:21001")
             .replace("@BACKUP@", "server 127.0.0.1:21002 backup;")
-            .replace("172.18.0.3:3000", "127.0.0.1:19999")
+            .replace("@AUTH_UPSTREAM@", "http://127.0.0.1:19999")
         )
         site_down = (
             template.replace("listen 443 ssl;", "listen 127.0.0.1:19002;")
@@ -290,15 +291,15 @@ class PassiveHealthTests(unittest.TestCase):
             .replace("@REV@", "r2")
             .replace("@PRIMARY@", "127.0.0.1:21001")
             .replace("@BACKUP@", "server 127.0.0.1:21003 backup;")
-            .replace("172.18.0.3:3000", "127.0.0.1:19999")
+            .replace("@AUTH_UPSTREAM@", "http://127.0.0.1:19999")
         )
         f443 = funnel.render(
-            template.replace("@ID@", "f1").replace("@REV@", "rf1").replace("@PRIMARY@", "127.0.0.1:21002").replace("@BACKUP@", "").replace("172.18.0.3:3000", "127.0.0.1:19999"),
+            template.replace("@ID@", "f1").replace("@REV@", "rf1").replace("@PRIMARY@", "127.0.0.1:21002").replace("@BACKUP@", "").replace("@AUTH_UPSTREAM@", "http://127.0.0.1:19999"),
             443,
             "md.example.ts.net",
         )
         f10k = funnel.render(
-            template.replace("@ID@", "f2").replace("@REV@", "rf2").replace("@PRIMARY@", "127.0.0.1:21003").replace("@BACKUP@", "").replace("172.18.0.3:3000", "127.0.0.1:19999"),
+            template.replace("@ID@", "f2").replace("@REV@", "rf2").replace("@PRIMARY@", "127.0.0.1:21003").replace("@BACKUP@", "").replace("@AUTH_UPSTREAM@", "http://127.0.0.1:19999"),
             10000,
             "md.example.ts.net:10000",
         )
@@ -360,6 +361,95 @@ echo NGINX_PASS
         self.assertIn('"127.0.0.1:21001, 127.0.0.1:21002" "502, 200"', out_txt)
         self.assertRegex(out_txt, r'MDPUB2 md-funnel-443 .* 200 .* "127\.0\.0\.1:21002" "200"')
         self.assertRegex(out_txt, r'MDPUB2 md-funnel-10000 .* 503 .* "127\.0\.0\.1:21003" "502"')
+
+    def test_dynamic_network_discovery_and_no_152_hardcoding(self):
+        # Default samples empty (no 172.29.152.x hardcoding)
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("MD_DEMO_PRIMARY", None)
+            os.environ.pop("MD_DEMO_BACKUP", None)
+            self.assertEqual(controller.load_samples(), {})
+
+        # Arbitrary valid slug allowed in edge.json (no 'stafftime'-only lock)
+        edge_file = self.root / "edge.json"
+        edge_file.write_text(json.dumps({"my-app": "app.custom-domain.org"}), encoding="utf-8")
+        with mock.patch.object(controller, "EDGE", edge_file):
+            # Undo setUp edge_settings mock temporarily
+            self.patches[-4].stop()
+            try:
+                loaded = controller.edge_settings()
+                self.assertEqual(loaded, {"my-app": "app.custom-domain.org"})
+            finally:
+                self.patches[-4].start()
+
+        # Dynamic auth upstream & bridge gateway (non-172.18 subnet)
+        def fake_docker(cmd, *args, **kw):
+            if cmd == "docker" and args[:2] == ("network", "inspect"):
+                return '[{"Gateway":"172.25.0.1"}]'
+            if cmd == "docker" and args[:2] == ("inspect", "masterdeploy"):
+                return '{"md-vpn":{"IPAddress":"172.25.0.7"}}'
+            if cmd == "docker" and args[:2] == ("inspect", "mdhttps"):
+                return '{"md-vpn":{"IPAddress":"172.25.0.9"}}'
+            raise AssertionError(f"unexpected docker call: {cmd} {args}")
+
+        with mock.patch.dict(os.environ, {}, clear=False):
+            for k in ("MD_CONTROL_URL", "MD_BRIDGE_GATEWAY", "MD_NGINX_IP"):
+                os.environ.pop(k, None)
+            self.patches[-3].stop()
+            try:
+                with mock.patch.object(controller, "run", side_effect=fake_docker):
+                    self.assertEqual(controller.discover_bridge_gateway(), "172.25.0.1")
+                    self.assertEqual(controller.resolve_auth_upstream(), "http://172.25.0.7:3000")
+                    self.assertEqual(controller.resolve_nginx_ip(), "172.25.0.9")
+            finally:
+                self.patches[-3].start()
+
+    def test_nginx_include_conf_mount_loads_active_conf_and_dynamic_auth(self):
+        include_conf = (HERE / "include.conf").read_text(encoding="utf-8")
+        site_rendered = controller.render(
+            "dynamic.example.sslip.io",
+            self.rev_a,
+            "127.0.0.1:21010",
+            "",
+            auth_upstream="http://127.0.0.1:19998",
+        )
+        site_rendered = (
+            site_rendered.replace("listen 443 ssl;", "listen 127.0.0.1:19010;")
+            .replace(f"ssl_certificate /etc/letsencrypt/live/dynamic.example.sslip.io/fullchain.pem;", "")
+            .replace(f"ssl_certificate_key /etc/letsencrypt/live/dynamic.example.sslip.io/privkey.pem;", "")
+            .replace("ssl_protocols TLSv1.2 TLSv1.3;", "")
+        )
+        active_conf = (
+            "log_format md_public_v2 'MDPUB2 $server_name $time_iso8601 $status $body_bytes_sent $request_time \"$upstream_addr\" \"$upstream_status\"';\n"
+            + site_rendered
+            + "\nserver { listen 127.0.0.1:19998; return 204; }\n"
+            + "server { listen 127.0.0.1:21010; location / { return 200 \"DYN_OK|$http_x_gateway_secret\"; } }\n"
+        )
+        script = f"""set -eu
+mkdir -p /etc/letsencrypt/public-routes
+cat >/etc/nginx/conf.d/mdpublic.conf <<'INC'
+{include_conf}
+INC
+cat >/etc/letsencrypt/public-routes/active.conf <<'ACT'
+{active_conf}
+ACT
+nginx -t
+nginx -T | grep -q "/etc/letsencrypt/public-routes/active.conf"
+nginx
+out=$(wget -qO- --header='Host: dynamic.example.sslip.io' --header='X-Gateway-Secret: spoofed' http://127.0.0.1:19010/)
+test "$out" = "DYN_OK|"
+echo INCLUDE_MOUNT_PASS
+"""
+        proc = subprocess.run(
+            ["docker", "run", "--rm", "--network", "none", "-i", "nginx:stable-alpine", "sh"],
+            input=script.encode("utf-8"),
+            capture_output=True,
+        )
+        if proc.returncode != 0:
+            self.fail(
+                f"include.conf mount test failed (exit {proc.returncode})\n"
+                f"STDOUT:\n{proc.stdout.decode(errors='replace')}\nSTDERR:\n{proc.stderr.decode(errors='replace')}"
+            )
+        self.assertIn("INCLUDE_MOUNT_PASS", proc.stdout.decode("utf-8", errors="replace"))
 
 
 if __name__ == "__main__":

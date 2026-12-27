@@ -31,9 +31,12 @@ function gatewayStateMeta(plugin) {
     const map = {
         ready: { label: 'Hazır', kind: 'ready' },
         installing: { label: 'Quraşdırılır', kind: 'pending' },
+        uninstalling: { label: 'Silinir', kind: 'pending' },
         provider_login_required: { label: 'Giriş lazımdır', kind: 'warn' },
+        funnel_setup_required: { label: 'Funnel gözləyir', kind: 'warn' },
         blocked: { label: 'Bloklanıb', kind: 'error' },
         missing_helper: { label: 'Helper əksik', kind: 'warn' },
+        helper_outdated: { label: 'Helper köhnəlib', kind: 'warn' },
         failed: { label: 'Xəta', kind: 'error' },
         not_installed: { label: 'Quraşdırılmayıb', kind: 'idle' },
     };
@@ -46,9 +49,13 @@ const GW_CHECK_LABELS = [
     ['md_vpn_network', 'md-vpn'],
     ['mdpublic_service', 'mdpublic'],
     ['mdhttps_container', 'mdhttps'],
+    ['nginx_config_loaded', 'Nginx conf'],
+    ['report_fresh', 'Status təzə'],
+    ['trusted_proxy', 'Proxy etibarı'],
     ['port_80_free', 'Port 80'],
     ['port_443_free', 'Port 443'],
-    ['tailscale_logged_in', 'Funnel/TS'],
+    ['tailscale_logged_in', 'TS girişi'],
+    ['funnel_active', 'Funnel aktiv'],
 ];
 
 function renderGatewayChecks(checks, conflicts) {
@@ -74,11 +81,14 @@ function renderMasterGatewayCard(p) {
     const checksHtml = renderGatewayChecks(p.checks, conflicts);
     const message = p.status_message || (p.installed ? 'Host gateway statusu yoxlanılır…' : 'Bir dəfə quraşdırın. Layihələri sonra ayrı-ayrılıqda qoşa bilərsiniz.');
     const safeUrl = safeTailscaleAuthUrl(p.funnel_login_url);
-    const isInstalling = meta.raw === 'installing';
+    const safeEnableUrl = safeTailscaleAuthUrl(p.funnel_enable_url);
+    const isInstalling = meta.raw === 'installing' || meta.raw === 'uninstalling';
     const isReady = meta.raw === 'ready';
-    const isMissingHelper = meta.raw === 'missing_helper';
+    const isMissingHelper = meta.raw === 'missing_helper' || meta.raw === 'helper_outdated';
     const isLoginReq = meta.raw === 'provider_login_required';
+    const isFunnelSetupReq = meta.raw === 'funnel_setup_required';
     const isFailed = meta.raw === 'failed';
+    const canRepair = !isMissingHelper && !isInstalling && (isReady || isFailed || isFunnelSetupReq || meta.raw === 'blocked');
     const directDisabled = hasConflict ? 'disabled' : '';
     const progressPct = ({
         checking_deps: 15,
@@ -98,10 +108,12 @@ function renderMasterGatewayCard(p) {
             <div class="gw-prov-title-row">
                 <strong>MasterGateway</strong>
                 <span class="gw-prov-badge" id="gateway-state-badge" data-kind="${escapePluginHtml(meta.kind)}">${escapePluginHtml(meta.label)}</span>
+                ${p.updater_version ? `<span class="plugin-version">helper v${escapePluginHtml(p.updater_version)}</span>` : ''}
                 ${hasConflict ? `<span class="gw-prov-conflict">:${conflicts.join(', :')} tutulub (qorunur)</span>` : ''}
             </div>
             <div class="gw-prov-head-actions">
                 <button type="button" class="btn btn-secondary btn-sm" id="gateway-recheck">Yenilə</button>
+                ${canRepair ? '<button type="button" class="btn btn-secondary btn-sm" id="gateway-repair">Təmir et</button>' : ''}
                 ${p.installed ? '<button type="button" class="btn btn-secondary btn-sm gw-stop-btn" id="gateway-uninstall">Modulu sil</button>' : ''}
             </div>
         </div>
@@ -111,10 +123,21 @@ function renderMasterGatewayCard(p) {
             <div class="gw-prov-progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${progressPct}" aria-label="MasterGateway quraşdırma irəliləyişi">
                 <div class="gw-prov-progress-bar" style="width:${progressPct}%"></div>
             </div>` : ''}
+        ${isMissingHelper && p.migration_hint ? `
+            <details class="gw-prov-migration">
+                <summary>Miqrasiya / Bootstrap bələdçisi</summary>
+                <p>${escapePluginHtml(p.migration_hint)}</p>
+            </details>` : ''}
         ${isLoginReq ? `
             <div class="gw-prov-login">
                 <button type="button" class="btn btn-primary btn-sm" id="gateway-funnel-login">Tailscale Girişini Başlat</button>
                 ${safeUrl ? `<a class="btn btn-secondary btn-sm" id="gateway-funnel-link" href="${escapePluginHtml(safeUrl)}" target="_blank" rel="noopener noreferrer">Giriş səhifəsini aç ↗</a>` : ''}
+                <button type="button" class="btn btn-secondary btn-sm" id="gateway-funnel-setup">Funnel-i aktivləşdir</button>
+            </div>` : ''}
+        ${isFunnelSetupReq ? `
+            <div class="gw-prov-login">
+                <button type="button" class="btn btn-primary btn-sm" id="gateway-funnel-setup">Funnel-i aktivləşdir</button>
+                ${safeEnableUrl ? `<a class="btn btn-secondary btn-sm" id="gateway-funnel-enable-link" href="${escapePluginHtml(safeEnableUrl)}" target="_blank" rel="noopener noreferrer">Tailnet-də Funnel aç ↗</a>` : ''}
             </div>` : ''}
         ${!isReady && !isInstalling ? `
             <form class="gw-prov-form" id="gateway-provision-form">
@@ -149,7 +172,7 @@ function scheduleGatewayStatusPoll() {
             if (res.ok) {
                 const st = await res.json();
                 await loadPlugins();
-                if (st.runtime_state === 'installing' || st.state === 'installing') {
+                if (st.runtime_state === 'installing' || st.state === 'installing' || st.runtime_state === 'uninstalling' || st.state === 'uninstalling') {
                     scheduleGatewayStatusPoll();
                 }
             }
@@ -265,7 +288,42 @@ async function loadPlugins() {
                 }
             };
 
-            if (gwPlugin.runtime_state === 'installing') {
+            const setupBtn = gwCard.querySelector('#gateway-funnel-setup');
+            if (setupBtn) setupBtn.onclick = async () => {
+                setupBtn.disabled = true;
+                try {
+                    const r = await fetch('/api/plugins/mastergateway/funnel-setup', { method: 'POST' });
+                    if (!r.ok) throw new Error(await r.text());
+                    pluginRenderState = null;
+                    await loadPlugins();
+                } catch (e) {
+                    const msgEl = gwCard.querySelector('#gateway-status-msg');
+                    if (msgEl) msgEl.textContent = e.message;
+                    if (typeof showToast === 'function') showToast(e.message, 'error');
+                } finally {
+                    setupBtn.disabled = false;
+                }
+            };
+
+            const repairBtn = gwCard.querySelector('#gateway-repair');
+            if (repairBtn) repairBtn.onclick = async () => {
+                repairBtn.disabled = true;
+                try {
+                    const r = await fetch('/api/plugins/mastergateway/repair', { method: 'POST' });
+                    if (!r.ok) throw new Error(await r.text());
+                    pluginRenderState = null;
+                    await loadPlugins();
+                    scheduleGatewayStatusPoll();
+                } catch (e) {
+                    const msgEl = gwCard.querySelector('#gateway-status-msg');
+                    if (msgEl) msgEl.textContent = e.message;
+                    if (typeof showToast === 'function') showToast(e.message, 'error');
+                } finally {
+                    repairBtn.disabled = false;
+                }
+            };
+
+            if (gwPlugin.runtime_state === 'installing' || gwPlugin.runtime_state === 'uninstalling') {
                 scheduleGatewayStatusPoll();
             } else {
                 stopGatewayStatusPoll();
@@ -330,21 +388,25 @@ async function installPlugin(id) {
         }
 
         listContainer.innerHTML = servers.map(s => {
+            const safeName = escapePluginHtml(s.server_name);
+            const safeIp = escapePluginHtml(s.server_ip);
+            const safeId = escapePluginHtml(s.server_id);
+            const safePlugin = escapePluginHtml(id);
             return `
-            <div style="display:flex; justify-content:space-between; align-items:center; background:rgba(255,255,255,0.03); border:1px solid var(--card-border); padding:10px 14px; border-radius:8px;">
-                <div>
-                    <div style="font-weight:600; font-size:0.92rem; color:var(--text-primary); display:flex; align-items:center; gap:6px;">
-                        <span>🖥️ ${s.server_name}</span>
-                        <span style="font-size:0.75rem; color:var(--text-secondary); font-family:monospace;">(${s.server_ip})</span>
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; background:rgba(255,255,255,0.03); border:1px solid var(--card-border); padding:8px 12px; border-radius:8px;">
+                <div style="min-width:0;">
+                    <div style="font-weight:600; font-size:0.88rem; color:var(--text-primary); display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+                        <span>🖥️ ${safeName}</span>
+                        <span style="font-size:0.74rem; color:var(--text-secondary); font-family:monospace;">(${safeIp})</span>
                     </div>
-                    <div style="font-size:0.78rem; margin-top:2px;">
+                    <div style="font-size:0.76rem; margin-top:2px;">
                         ${s.installed ? '<span style="color:#00e676;"><span data-i18n="plugins.activeHere">🟢 Bu serverdə aktivdir</span></span>' : '<span style="color:var(--text-secondary);"><span data-i18n="plugins.notInstalled">⚪ Quraşdırılmayıb</span></span>'}
                     </div>
                 </div>
                 <div>
                     ${s.installed ?
-                        `<button class="btn btn-secondary" onclick="uninstallPluginFromServer('${id}', '${s.server_id}')" style="color:var(--danger-color)!important; padding:4px 10px; font-size:0.75rem;">Sil</button>` :
-                        `<button class="btn btn-primary" onclick="installPluginToServer('${id}', '${s.server_id}')" style="padding:4px 10px; font-size:0.75rem;"><span data-i18n="plugins.install">Quraşdır</span></button>`
+                        `<button class="btn btn-secondary" onclick="uninstallPluginFromServer('${safePlugin}', '${safeId}')" style="color:var(--danger-color)!important; padding:4px 10px; font-size:0.75rem;">Sil</button>` :
+                        `<button class="btn btn-primary" onclick="installPluginToServer('${safePlugin}', '${safeId}')" style="padding:4px 10px; font-size:0.75rem;"><span data-i18n="plugins.install">Quraşdır</span></button>`
                     }
                 </div>
             </div>
@@ -465,6 +527,13 @@ async function uninstallPlugin(id) {
     if (!confirmed) return;
     try {
         const res = await fetch(`/api/plugins/${id}/uninstall`, { method: 'POST' });
+        if (id === 'mastergateway' && res.status === 202) {
+            addActivityLog('MasterGateway silinmə sorğusu qəbul edildi', 'delete');
+            if (typeof showToast === 'function') showToast('Silinmə başladı. Nəticə modulun statusunda görünəcək.', 'info');
+            await loadPlugins();
+            scheduleGatewayStatusPoll();
+            return;
+        }
         if (!res.ok) throw new Error(await res.text());
         if (res.ok) {
             await loadPlugins();

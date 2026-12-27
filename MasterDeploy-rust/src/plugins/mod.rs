@@ -30,6 +30,12 @@ pub struct PluginInfo {
     pub progress_step: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub funnel_login_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub funnel_enable_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub updater_version: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub migration_hint: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -67,9 +73,11 @@ async fn query_host_gateway_status() -> serde_json::Value {
             "state": "missing_helper",
             "runtime_state": "missing_helper",
             "step": "missing_helper",
-            "message": "Host köməkçisi (mdupdate.service) quraşdırılmayıb. Təmiz VM-də install.sh icra edin (web konteynerə raw docker.sock verilmir).",
+            "message": "Host köməkçisi (mdupdate.service) quraşdırılmayıb. Təmiz VM-də install.sh, mövcud serverdə lokal setup_assistant ilə bootstrap edin (raw docker.sock verilmir).",
+            "migration_hint": "setup_assistant → 'Host helper quraşdır / miqrasiya et' və ya təmiz VM-də install.sh",
             "port_conflicts": [],
             "funnel_login_url": serde_json::Value::Null,
+            "funnel_enable_url": serde_json::Value::Null,
             "checks": { "host_helper": false }
         });
     }
@@ -80,13 +88,51 @@ async fn query_host_gateway_status() -> serde_json::Value {
             "runtime_state": "missing_helper",
             "step": "missing_secret",
             "message": "MD_UPDATE_SECRET təyin edilməyib.",
+            "migration_hint": "Hostda /etc/mdupdate.env və --env-file /etc/mdupdate.env qoşulmalıdır.",
             "port_conflicts": [],
             "checks": { "host_helper": false }
         });
     }
     let req = serde_json::json!({ "action": "gateway_status", "auth": secret.trim() });
     match crate::system::send_host_updater_request(sock, &req).await {
-        Ok((200, body)) => body,
+        Ok((200, mut body)) => {
+            let has_modern_caps = body["capabilities"]
+                .as_array()
+                .map(|arr| arr.iter().any(|x| x.as_str() == Some("gateway_funnel_setup")))
+                .unwrap_or(false);
+            if !has_modern_caps {
+                if let Some(obj) = body.as_object_mut() {
+                    obj.insert("state".to_string(), serde_json::json!("helper_outdated"));
+                    obj.insert("runtime_state".to_string(), serde_json::json!("helper_outdated"));
+                    obj.insert("migration_hint".to_string(), serde_json::json!("setup_assistant və ya hostda updater.py + gateway-assets yeniləməsi tələb olunur."));
+                    obj.insert("message".to_string(), serde_json::json!("Host köməkçisi (mdupdate.service) köhnə versiyadadır. Funnel və yeni nginx mount dəstəyi üçün yeniləyin."));
+                }
+            }
+            body
+        }
+        Ok((400, body)) => {
+            let err_txt = body["error"].as_str().unwrap_or("");
+            if err_txt.contains("Yolverilməz əməliyyat") {
+                serde_json::json!({
+                    "state": "helper_outdated",
+                    "runtime_state": "helper_outdated",
+                    "step": "helper_outdated",
+                    "message": "Köhnə mdupdate.service aşkarlandı (MasterGateway əməliyyatlarını dəstəkləmir). setup_assistant ilə yeniləyin.",
+                    "migration_hint": "Hostda /data/mdupdate/updater.py və gateway-assets (include.conf daxil) yenilənməlidir.",
+                    "port_conflicts": [],
+                    "checks": { "host_helper": true }
+                })
+            } else {
+                serde_json::json!({
+                    "state": "failed",
+                    "runtime_state": "failed",
+                    "step": "error",
+                    "message": if err_txt.is_empty() { "Host köməkçi xətası." } else { err_txt },
+                    "port_conflicts": [],
+                    "checks": { "host_helper": false }
+                })
+            }
+        }
         Ok((_code, body)) => serde_json::json!({
             "state": "failed",
             "runtime_state": "failed",
@@ -112,7 +158,10 @@ pub fn router() -> Router<AppState> {
         .route("/api/plugins", get(list_plugins))
         .route("/api/plugins/mastergateway/status", get(get_mastergateway_status))
         .route("/api/plugins/mastergateway/provision", post(provision_mastergateway))
+        .route("/api/plugins/mastergateway/repair", post(repair_mastergateway))
+        .route("/api/plugins/mastergateway/uninstall", post(uninstall_mastergateway_host))
         .route("/api/plugins/mastergateway/funnel-login", post(start_mastergateway_funnel_login))
+        .route("/api/plugins/mastergateway/funnel-setup", post(setup_mastergateway_funnel))
         .route("/api/plugins/:id/servers", get(get_plugin_servers))
         .route("/api/plugins/:id/install", post(install_plugin))
         .route("/api/plugins/:id/uninstall", post(uninstall_plugin))
@@ -143,7 +192,6 @@ async fn provision_mastergateway(
             "MD_UPDATE_SECRET təyin edilməyib.".to_string(),
         ));
     }
-    let _ = crate::gateway::set_enabled(&state.db, true).await;
     let mut req = serde_json::json!({
         "action": "gateway_install",
         "mode": mode,
@@ -157,6 +205,8 @@ async fn provision_mastergateway(
         .map_err(|e| (StatusCode::BAD_GATEWAY, e))?;
     let status = StatusCode::from_u16(code).unwrap_or(StatusCode::BAD_GATEWAY);
     if status.is_success() {
+        crate::gateway::set_enabled(&state.db, true).await
+            .map_err(|(code,msg)| (code,msg.to_string()))?;
         Ok((status, Json(body)))
     } else {
         let msg = body["error"]
@@ -166,6 +216,73 @@ async fn provision_mastergateway(
             .to_string();
         Err((status, msg))
     }
+}
+
+async fn send_gateway_helper_action(
+    action: &str,
+    extra: Option<serde_json::Map<String, serde_json::Value>>,
+) -> Result<(StatusCode, Json<serde_json::Value>), (StatusCode, String)> {
+    let sock = crate::system::HOST_UPDATER_SOCKET;
+    if !std::path::Path::new(sock).exists() {
+        return Err((
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Host köməkçisi (mdupdate.service) mövcud deyil. Təmiz VM-də install.sh, mövcud serverdə sudo bash install.sh --migrate icra edin.".to_string(),
+        ));
+    }
+    let secret = std::env::var("MD_UPDATE_SECRET").unwrap_or_default();
+    if secret.trim().is_empty() {
+        return Err((
+            StatusCode::SERVICE_UNAVAILABLE,
+            "MD_UPDATE_SECRET təyin edilməyib. /etc/mdupdate.env faylını konteynerə qoşun.".to_string(),
+        ));
+    }
+    let mut req = serde_json::json!({
+        "action": action,
+        "auth": secret.trim(),
+    });
+    if let (Some(map), Some(obj)) = (extra, req.as_object_mut()) {
+        for (k, v) in map {
+            obj.insert(k, v);
+        }
+    }
+    let (code, body) = crate::system::send_host_updater_request(sock, &req)
+        .await
+        .map_err(|e| (StatusCode::BAD_GATEWAY, e))?;
+    let status = StatusCode::from_u16(code).unwrap_or(StatusCode::BAD_GATEWAY);
+    if status.is_success() {
+        Ok((status, Json(body)))
+    } else {
+        let msg = body["error"]
+            .as_str()
+            .or_else(|| body["message"].as_str())
+            .unwrap_or("Host əməliyyatı rədd edildi.")
+            .to_string();
+        Err((status, msg))
+    }
+}
+
+async fn repair_mastergateway(
+    payload: Option<Json<GatewayProvisionRequest>>,
+) -> Result<(StatusCode, Json<serde_json::Value>), (StatusCode, String)> {
+    let mut extra = serde_json::Map::new();
+    if let Some(Json(req)) = payload {
+        let (mode, suffix) = validate_provision_request(&req)
+            .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+        extra.insert("mode".to_string(), serde_json::json!(mode));
+        if let Some(s) = suffix {
+            extra.insert("suffix".to_string(), serde_json::json!(s));
+        }
+    }
+    send_gateway_helper_action("gateway_repair", Some(extra)).await
+}
+
+async fn uninstall_mastergateway_host(
+    State(state): State<AppState>,
+) -> Result<(StatusCode, Json<serde_json::Value>), (StatusCode, String)> {
+    let accepted = send_gateway_helper_action("gateway_uninstall", None).await?;
+    crate::gateway::set_enabled(&state.db, false).await
+        .map_err(|(code,msg)| (code,msg.to_string()))?;
+    Ok(accepted)
 }
 
 async fn start_mastergateway_funnel_login() -> Result<Json<serde_json::Value>, (StatusCode, String)> {
@@ -192,6 +309,33 @@ async fn start_mastergateway_funnel_login() -> Result<Json<serde_json::Value>, (
         Ok(Json(body))
     } else {
         Err((status, body["error"].as_str().unwrap_or("Tailscale girişi başlamadı.").to_string()))
+    }
+}
+
+async fn setup_mastergateway_funnel() -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let sock = crate::system::HOST_UPDATER_SOCKET;
+    if !std::path::Path::new(sock).exists() {
+        return Err((
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Host köməkçisi (mdupdate.service) mövcud deyil.".to_string(),
+        ));
+    }
+    let secret = std::env::var("MD_UPDATE_SECRET").unwrap_or_default();
+    if secret.trim().is_empty() {
+        return Err((
+            StatusCode::SERVICE_UNAVAILABLE,
+            "MD_UPDATE_SECRET təyin edilməyib.".to_string(),
+        ));
+    }
+    let req = serde_json::json!({ "action": "gateway_funnel_setup", "auth": secret.trim() });
+    let (code, body) = crate::system::send_host_updater_request(sock, &req)
+        .await
+        .map_err(|e| (StatusCode::BAD_GATEWAY, e))?;
+    let status = StatusCode::from_u16(code).unwrap_or(StatusCode::BAD_GATEWAY);
+    if status.is_success() {
+        Ok(Json(body))
+    } else {
+        Err((status, body["error"].as_str().unwrap_or("Tailscale Funnel aktivləşdirilmədi.").to_string()))
     }
 }
 
@@ -259,6 +403,9 @@ async fn list_plugins(State(state): State<AppState>) -> Result<Json<Vec<PluginIn
             port_conflicts: None,
             progress_step: None,
             funnel_login_url: None,
+            funnel_enable_url: None,
+            updater_version: None,
+            migration_hint: None,
         });
     }
 
@@ -294,6 +441,9 @@ async fn list_plugins(State(state): State<AppState>) -> Result<Json<Vec<PluginIn
         });
         let progress_step = gw.and_then(|v| v["step"].as_str().map(str::to_string));
         let funnel_login_url = gw.and_then(|v| v["funnel_login_url"].as_str().map(str::to_string));
+        let funnel_enable_url = gw.and_then(|v| v["funnel_enable_url"].as_str().map(str::to_string));
+        let updater_version = gw.and_then(|v| v["updater_version"].as_str().map(str::to_string));
+        let migration_hint = gw.and_then(|v| v["migration_hint"].as_str().map(str::to_string));
 
         list.push(PluginInfo {
             id: p.0,
@@ -307,6 +457,9 @@ async fn list_plugins(State(state): State<AppState>) -> Result<Json<Vec<PluginIn
             port_conflicts,
             progress_step,
             funnel_login_url,
+            funnel_enable_url,
+            updater_version,
+            migration_hint,
         });
     }
 
@@ -388,8 +541,7 @@ async fn uninstall_plugin(
         if payload.is_some() {
             return Err((StatusCode::BAD_REQUEST, "Yalnız yerli quraşdırma mümkündür".into()));
         }
-        return crate::gateway::set_enabled(&state.db, false)
-            .await.map(|_| Json(true)).map_err(|(code,msg)| (code,msg.into()));
+        return uninstall_mastergateway_host(State(state)).await.map(|_| Json(true));
     }
     if let Some(Json(input)) = payload {
         if let Some(server_id) = input.server_id {

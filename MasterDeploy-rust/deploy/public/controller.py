@@ -1,5 +1,5 @@
 """Reconcile authenticated publication requests. No shell calls or user-provided Nginx directives."""
-import concurrent.futures, http.client, json, os, re, sqlite3, subprocess, time, uuid
+import concurrent.futures, http.client, ipaddress, json, os, re, sqlite3, subprocess, time, uuid
 from contextlib import closing
 import remote, funnel
 from pathlib import Path
@@ -7,20 +7,62 @@ from pathlib import Path
 ROOT=Path('/data/mdpublic')
 CERT=Path('/data/mdhttps')
 OUT=CERT/'public-routes'
-SUFFIX=os.environ['MD_PUBLIC_SUFFIX']
+SUFFIX=os.environ.get('MD_PUBLIC_SUFFIX','').strip()
 if not re.fullmatch(r'[a-z0-9-]+(?:\.[a-z0-9-]+)+',SUFFIX):
     raise ValueError('Invalid suffix')
 DB='file:/data/masterdeploy/masterdeploy.db?mode=ro'
-TEMPLATE=(ROOT/'site.template' if (ROOT/'site.template').exists() else Path(__file__).with_name('site.template')).read_text(encoding='utf-8')
-SAMPLES={'@sample1':'172.29.152.11:8080','@sample2':'172.29.152.12:8080'}
+def _load_template():
+    try:
+        cand = ROOT/'site.template'
+        if cand.exists():
+            return cand.read_text(encoding='utf-8')
+    except OSError:
+        pass
+    return Path(__file__).with_name('site.template').read_text(encoding='utf-8')
+
+TEMPLATE=_load_template()
 EDGE=ROOT/'edge.json'
+VPN_NETWORK=os.environ.get('MD_VPN_NETWORK','md-vpn').strip() or 'md-vpn'
+CONTROL_CONTAINER=os.environ.get('MD_CONTROL_CONTAINER','masterdeploy').strip() or 'masterdeploy'
+NGINX_CONTAINER=os.environ.get('MD_NGINX_CONTAINER','mdhttps').strip() or 'mdhttps'
+ACTIVE_CONF_PATH='/etc/letsencrypt/public-routes/active.conf'
+RESERVED_SLUGS={'admin','www','demo','panel'}
+
+def _valid_ipv4(val):
+    try:
+        ip=ipaddress.IPv4Address(str(val).strip())
+        if ip.is_unspecified or ip.is_multicast:
+            return ''
+        return str(ip)
+    except ValueError:
+        return ''
+
+def _valid_hostport(val):
+    raw=str(val or '').strip()
+    if ':' not in raw:
+        return ''
+    host,port=raw.rsplit(':',1)
+    if not port.isdigit() or not (1<=int(port)<=65535):
+        return ''
+    if not _valid_ipv4(host):
+        return ''
+    return f'{host}:{int(port)}'
+
+def load_samples():
+    result={}
+    p=os.environ.get('MD_DEMO_PRIMARY','').strip()
+    b=os.environ.get('MD_DEMO_BACKUP','').strip()
+    if _valid_hostport(p):result['@sample1']=_valid_hostport(p)
+    if _valid_hostport(b):result['@sample2']=_valid_hostport(b)
+    return result
+
 def edge_settings():
     if not EDGE.exists():return {}
     data=json.loads(EDGE.read_text(encoding='utf-8'))
     if not isinstance(data,dict):raise ValueError('edge config')
     for slug,host in data.items():
-        if not re.fullmatch('[a-z][a-z0-9-]{1,30}[a-z0-9]',slug):raise ValueError('edge slug')
-        if slug!='stafftime' or not isinstance(host,str):raise ValueError('unconfigured edge')
+        if slug in RESERVED_SLUGS or not re.fullmatch('[a-z][a-z0-9-]{1,30}[a-z0-9]',slug):raise ValueError('edge slug')
+        if not isinstance(host,str):raise ValueError('unconfigured edge')
         if host and (len(host)>200 or not re.fullmatch(r'[a-z0-9-]+(?:\.[a-z0-9-]+)+',host) or host.endswith('.'+SUFFIX)):
             raise ValueError('edge host')
     return data
@@ -33,7 +75,7 @@ def run(*args,timeout=12):
     return subprocess.run(args,capture_output=True,text=True,timeout=timeout,check=True).stdout
 
 def validate(slug,health,revision):
-    return (slug not in {'admin','www','demo','panel'} and
+    return (slug not in RESERVED_SLUGS and
             re.fullmatch('[a-z][a-z0-9-]{1,30}[a-z0-9]',slug) and
             re.fullmatch(r'/[a-zA-Z0-9/_.-]{0,95}',health) and '..' not in health and '//' not in health
             and str(uuid.UUID(revision))==revision)
@@ -44,6 +86,8 @@ def atomic(path,content):
     tmp.replace(path)
 
 def issue(host):
+    if (ROOT/'funnel.enabled').is_file():
+        raise RuntimeError('Funnel rejimində standalone certbot :80 portunu tutmur')
     run('docker','run','--rm','--name','md-public-issue','-p','80:80','-v','/data/mdhttps:/etc/letsencrypt',
         'certbot/certbot:latest','certonly','--non-interactive','--standalone','--agree-tos',
         '--register-unsafely-without-email','--keep-until-expiring','-d',host,timeout=210)
@@ -79,32 +123,93 @@ def probe(address,path,secret="",host="localhost"):
         return 'Əlçatmaz'
     finally:client.close()
 
+def discover_bridge_gateway():
+    override=_valid_ipv4(os.environ.get('MD_BRIDGE_GATEWAY',''))
+    if override:return override
+    try:
+        out=run('docker','network','inspect',VPN_NETWORK,'--format','{{json .IPAM.Config}}',timeout=5)
+        cfg=json.loads(out) or []
+        for entry in cfg:
+            gw=_valid_ipv4((entry or {}).get('Gateway',''))
+            if gw:return gw
+    except (subprocess.SubprocessError,ValueError,OSError):
+        pass
+    return ''
+
+def discover_container_ip(name):
+    try:
+        out=run('docker','inspect',name,'--format','{{json .NetworkSettings.Networks}}',timeout=5)
+        nets=json.loads(out) or {}
+        if not isinstance(nets,dict):return ''
+        if VPN_NETWORK in nets:
+            ip=_valid_ipv4((nets[VPN_NETWORK] or {}).get('IPAddress',''))
+            if ip:return ip
+        for net_cfg in nets.values():
+            ip=_valid_ipv4((net_cfg or {}).get('IPAddress',''))
+            if ip:return ip
+    except (subprocess.SubprocessError,ValueError,OSError):
+        pass
+    return ''
+
+def resolve_auth_upstream():
+    raw=os.environ.get('MD_CONTROL_URL','').strip().rstrip('/')
+    if raw:
+        m=re.fullmatch(r'http://([a-zA-Z0-9.-]+):(\d{1,5})',raw)
+        if m and 1<=int(m.group(2))<=65535:
+            return raw
+        raise ValueError('Invalid MD_CONTROL_URL')
+    port_raw=os.environ.get('MD_CONTROL_PORT','3000').strip()
+    port=int(port_raw) if port_raw.isdigit() and 1<=int(port_raw)<=65535 else 3000
+    ip=discover_container_ip(CONTROL_CONTAINER)
+    if ip:
+        return f'http://{ip}:{port}'
+    gw=discover_bridge_gateway()
+    if gw:
+        return f'http://{gw}:{port}'
+    raise RuntimeError('MasterDeploy control upstream IP could not be discovered')
+
+def resolve_nginx_ip():
+    override=_valid_ipv4(os.environ.get('MD_NGINX_IP',''))
+    if override:return override
+    return discover_container_ip(NGINX_CONTAINER)
+
 def targets(db,wanted):
-    result=SAMPLES.copy()
+    result=load_samples()
+    bridge_gw=discover_bridge_gateway()
+    allowed_hosts={'0.0.0.0'}
+    if bridge_gw:allowed_hosts.add(bridge_gw)
     # Only deployed Docker applications on this host, matching both name and published port.
     rows=db.execute("SELECT a.id,a.name,a.port FROM applications a JOIN servers s ON s.id=a.server_id WHERE s.ip IN ('local','localhost','127.0.0.1')")
     for ident,name,port in rows:
         if ident not in wanted or not remote.target_ok(name,port,local=True):continue
         try:
             bindings=run('docker','port',name,f'{port}/tcp').splitlines()
-            if any(f'{host}:{port}' in bindings for host in ('0.0.0.0','172.18.0.1')):
-                result[ident]=f'172.18.0.1:{port}'
+            if bridge_gw and any(f'{host}:{port}' in bindings for host in allowed_hosts):
+                result[ident]=f'{bridge_gw}:{port}'
         except subprocess.SubprocessError:pass
     result.update(remote.reconcile(db,wanted))
     return result
 
-def render(host,rev,main,backup,edge=None):
+def _internal_edge_listen():
+    nginx_ip=resolve_nginx_ip()
+    bridge_gw=discover_bridge_gateway()
+    if not nginx_ip or not bridge_gw:
+        raise RuntimeError('Dynamic nginx/bridge IP required for internal edge listener')
+    return f"""    listen {nginx_ip}:18902;
+    allow {bridge_gw};
+    deny all;
+"""
+
+def render(host,rev,main,backup,edge=None,auth_upstream=None):
+    upstream=auth_upstream or resolve_auth_upstream()
     values={'ID':rev.replace('-',''),'HOST':host,'REV':rev,'PRIMARY':main,
-            'BACKUP':f'server {backup} backup;' if backup else ''}
+            'BACKUP':f'server {backup} backup;' if backup else '',
+            'AUTH_UPSTREAM':upstream}
     text=TEMPLATE
-    slug=host.split('.')[0]
     if edge is not None:
         # Docker bridge only. No host port mapping. Only the host-side relay
         # can submit requests to this virtual host.
-        internal = """    listen 172.18.0.10:18902;
-    allow 172.18.0.1;
-    deny all;
-"""
+        internal = _internal_edge_listen()
         start=text.index('    listen 443 ssl;')
         tail=text[text.index('    access_log '):]
         if edge:
@@ -183,10 +288,7 @@ def render_unavailable(host,rev,edge=None):
     }}
 }}"""
     if edge is not None:
-        internal="""    listen 172.18.0.10:18902;
-    allow 172.18.0.1;
-    deny all;
-"""
+        internal=_internal_edge_listen()
         start=text.index('    listen 443 ssl;')
         tail=text[text.index('    access_log '):]
         if edge:
@@ -209,9 +311,83 @@ def _endpoint_sets(route_endpoints, key):
     b_set={_norm_addr(x) for x in info[1] if x and x!='127.0.0.1:1'}
     return p_set, b_set
 
+_LOG_PATH_CACHE = {'path': '', 'checked_at': 0.0, 'run_id': None}
+_METRICS_CACHE = {'key': None, 'stats': {}}
+_FUNNEL_CACHE = {'enabled': None, 'checked_at': 0.0, 'ports': {}, 'fn_id': None, 'run_id': None}
+
+
+def _read_nginx_log_lines():
+    """Read tail lines directly from Docker json-file log when available (zero subprocess spawn on idle)."""
+    now = time.monotonic()
+    log_path = _LOG_PATH_CACHE['path']
+    if _LOG_PATH_CACHE['run_id'] != id(run) or not log_path or (now - _LOG_PATH_CACHE['checked_at']) > 60.0:
+        _LOG_PATH_CACHE['checked_at'] = now
+        _LOG_PATH_CACHE['run_id'] = id(run)
+        try:
+            candidate = run('docker', 'inspect', '--format', '{{.LogPath}}', NGINX_CONTAINER).strip()
+            if candidate and os.path.isfile(candidate):
+                log_path = candidate
+                _LOG_PATH_CACHE['path'] = candidate
+            else:
+                log_path = ''
+                _LOG_PATH_CACHE['path'] = ''
+        except Exception:
+            log_path = ''
+            _LOG_PATH_CACHE['path'] = ''
+
+    if log_path:
+        try:
+            st = os.stat(log_path)
+            return ('file', (log_path, st.st_ino, st.st_size, st.st_mtime_ns)), None
+        except OSError:
+            _LOG_PATH_CACHE['path'] = ''
+            _LOG_PATH_CACHE['checked_at'] = 0.0
+
+    return None, run('docker', 'logs', '--tail', '1500', NGINX_CONTAINER).splitlines()
+
+
+def _tail_docker_json_log(log_path, max_bytes=524288, max_lines=1500):
+    with open(log_path, 'rb') as fh:
+        fh.seek(0, os.SEEK_END)
+        size = fh.tell()
+        start = max(0, size - max_bytes)
+        fh.seek(start)
+        chunk = fh.read()
+    if start > 0:
+        nl = chunk.find(b'\n')
+        if nl != -1:
+            chunk = chunk[nl + 1:]
+    out = []
+    for raw in chunk.splitlines()[-max_lines:]:
+        try:
+            entry = json.loads(raw)
+            msg = entry.get('log', '')
+            if msg:
+                out.append(msg.rstrip('\r\n'))
+        except ValueError:
+            continue
+    return out
+
+
 def metrics(state=None, route_endpoints=None):
+    routes_sig = tuple(sorted((k, tuple(v[0]), tuple(v[1])) for k, v in (route_endpoints or {}).items()))
+    file_sig, fallback_lines = _read_nginx_log_lines()
+    if file_sig is not None:
+        cache_key = (file_sig, routes_sig)
+        if _METRICS_CACHE['key'] == cache_key:
+            return _METRICS_CACHE['stats']
+        log_path = file_sig[1][0]
+        try:
+            lines = _tail_docker_json_log(log_path)
+        except OSError:
+            _LOG_PATH_CACHE['path'] = ''
+            lines = run('docker', 'logs', '--tail', '1500', NGINX_CONTAINER).splitlines()
+    else:
+        cache_key = None
+        lines = fallback_lines
+
     stats={}
-    for line in run('docker','logs','--tail','1500','mdhttps').splitlines():
+    for line in lines:
         m2=MDPUB2_RE.match(line.strip())
         if m2:
             host,ts,status,size,elapsed,u_addr_raw,u_status_raw=m2.groups()
@@ -268,16 +444,23 @@ def metrics(state=None, route_endpoints=None):
                 state['last_ok_at'][host]=item['last_ok_at']
             elif host in state['last_ok_at']:
                 item['last_ok_at']=state['last_ok_at'][host]
+    if file_sig is not None and cache_key is not None:
+        _METRICS_CACHE['key'] = cache_key
+        _METRICS_CACHE['stats'] = stats
     return stats
 
 def apply(text):
+    OUT.mkdir(parents=True,exist_ok=True)
     path=OUT/'active.conf'
     previous=path.read_text(encoding='utf-8') if path.exists() else ''
     if text==previous:return
     atomic(path,text)
     try:
-        run('docker','exec','mdhttps','nginx','-t')
-        run('docker','exec','mdhttps','nginx','-s','reload')
+        run('docker','exec',NGINX_CONTAINER,'nginx','-t')
+        dumped=run('docker','exec',NGINX_CONTAINER,'nginx','-T',timeout=15)
+        if ACTIVE_CONF_PATH not in dumped:
+            raise RuntimeError(f'nginx configuration does not load {ACTIVE_CONF_PATH}')
+        run('docker','exec',NGINX_CONTAINER,'nginx','-s','reload')
     except Exception:
         atomic(path,previous)
         raise
@@ -321,7 +504,25 @@ def sync():
                 try:secrets[ident]=remote.secret_for(env)
                 except ValueError:apps.pop(ident,None)
     edges=edge_settings()
-    ports=funnel.available(run, on and (ROOT/'funnel.enabled').is_file())
+    funnel_enabled = on and (ROOT/'funnel.enabled').is_file()
+    now_mono = time.monotonic()
+    if (
+        _FUNNEL_CACHE['enabled'] == funnel_enabled
+        and _FUNNEL_CACHE['fn_id'] == id(funnel.available)
+        and _FUNNEL_CACHE['run_id'] == id(run)
+        and (now_mono - _FUNNEL_CACHE['checked_at']) < 30.0
+    ):
+        ports = dict(_FUNNEL_CACHE['ports'])
+    else:
+        fresh_ports = funnel.available(run, funnel_enabled)
+        _FUNNEL_CACHE.update(
+            enabled=funnel_enabled,
+            checked_at=now_mono,
+            ports=dict(fresh_ports),
+            fn_id=id(funnel.available),
+            run_id=id(run),
+        )
+        ports = dict(fresh_ports)
     shared=ports.pop(8443,None)
     locations=[]
     route_endpoints={}
@@ -351,6 +552,7 @@ def sync():
         configs.append(f"""log_format md_funnel_{fp} 'MDPUB2 md-funnel-{fp} $time_iso8601 $status $body_bytes_sent $request_time "$upstream_addr" "$upstream_status"';""")
     with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
         checks=[]
+        auth_upstream=None
         for slug,primary,secondary,health,revision in routes:
             if not validate(slug,health,revision):continue
             host=slug+'.'+SUFFIX
@@ -389,13 +591,12 @@ def sync():
                     r.update(message=remote.errors[primary],pending=True)
                 state='ready' if edge else (certificate(host) if (CERT/'live'/host/'fullchain.pem').is_file() else 'none')
                 if state=='ready':
-                    unavail=render_unavailable(host,revision,edge)
                     if path:
-                        configs.append(funnel.path_site(unavail,shared,slug,revision,locations))
+                        configs.append(funnel.path_site(render_unavailable(host,revision),shared,slug,revision,locations))
                     elif port:
-                        configs.append(funnel.render(unavail,port,edge))
+                        configs.append(funnel.render(render_unavailable(host,revision),port,edge))
                     else:
-                        configs.append(unavail)
+                        configs.append(render_unavailable(host,revision,edge))
                 if manual_due:
                     now_ts=time.strftime('%Y-%m-%dT%H:%M:%S+00:00',time.gmtime())
                     state_data['manual'][slug]=dict(main='Əlçatmaz',backup='—',checked_at=now_ts,revision=revision)
@@ -424,14 +625,16 @@ def sync():
 
             state='ready' if edge else certificate(host)
             if state=='ready':
+                if auth_upstream is None:
+                    auth_upstream=resolve_auth_upstream()
                 a=authorized_target(a,secrets.get(primary),revision,'p',configs)
                 b=authorized_target(b,secrets.get(secondary),revision,'b',configs)
                 if path:
-                    configs.append(funnel.path_site(render(host,revision,a,b),shared,slug,revision,locations))
+                    configs.append(funnel.path_site(render(host,revision,a,b,auth_upstream=auth_upstream),shared,slug,revision,locations))
                 elif port:
-                    configs.append(funnel.render(render(host,revision,a,b),port,edge))
+                    configs.append(funnel.render(render(host,revision,a,b,auth_upstream=auth_upstream),port,edge))
                 else:
-                    configs.append(render(host,revision,a,b,edge))
+                    configs.append(render(host,revision,a,b,edge,auth_upstream=auth_upstream))
                 r.update(active=True)
                 if primary in remote.errors or secondary in remote.errors:
                     r.update(pending=True,message=remote.errors.get(primary) or remote.errors.get(secondary))
@@ -470,7 +673,9 @@ def sync():
                 else:
                     r['message']='HTTPS aktivdir'
     save_state(state_data)
-    atomic(ROOT/'report/status.json',json.dumps(dict(time=int(time.time()),routes=report,suffix=SUFFIX,funnel={'available':list(ports),'shared':shared},probes_enabled=periodic_enabled),ensure_ascii=False))
+    peer=discover_container_ip(NGINX_CONTAINER)
+    atomic(ROOT/'report/nginx-peer', f'{int(time.time())} {peer}')
+    atomic(ROOT/'report/status.json',json.dumps(dict(time=int(time.time()),routes=report,suffix=SUFFIX,funnel={'available':sorted(ports),'shared':shared},probes_enabled=periodic_enabled),ensure_ascii=False))
 
 if __name__=='__main__':
     for path in remote.SOCKETS.glob('*.sock'):

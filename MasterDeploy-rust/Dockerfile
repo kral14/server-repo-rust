@@ -46,6 +46,8 @@ COPY --from=builder /app/masterdeploy-rust /usr/local/bin/masterdeploy-rust
 # Frontend fayllarını (UI) gətiririk
 COPY --from=builder /app/static /app/static
 COPY deploy/updater/updater.py /opt/mdupdate/updater.py
+COPY deploy/updater/mdupdate.service /opt/mdupdate/mdupdate.service
+COPY deploy/public/controller.py deploy/public/funnel.py deploy/public/remote.py deploy/public/site.template deploy/public/include.conf /opt/mdupdate/gateway-assets/
 
 # Baza (SQLite) üçün qovluq hazırlayırıq
 RUN mkdir -p /app/data
@@ -54,6 +56,7 @@ RUN mkdir -p /app/data
 RUN mkdir -p /root/.ssh && chmod 700 /root/.ssh
 
 # Default port
+ENV MD_GATEWAY_PEER_FILE=1
 EXPOSE 3000
 
 # Proqramı işə salırıq

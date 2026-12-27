@@ -500,6 +500,10 @@ pub async fn check_application_deploy(
         let mut cmd = tokio::process::Command::new("git");
         cmd.kill_on_drop(true);
         cmd.env("GIT_TERMINAL_PROMPT", "0");
+        cmd.env("GCM_INTERACTIVE", "never");
+        cmd.env("GIT_ASKPASS", "");
+        cmd.env("SSH_ASKPASS", "");
+        cmd.env("SSH_ASKPASS_REQUIRE", "never");
         if final_repo_url.starts_with("git@") || final_repo_url.starts_with("ssh://") {
             if let Some((guard, ssh_cmd)) = crate::ssh::prepare_git_ssh_env(&state.db, &app.server_id, "git_check").await {
                 cmd.env("GIT_SSH_COMMAND", ssh_cmd);

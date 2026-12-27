@@ -23,7 +23,7 @@ server {
         proxy_pass_request_headers off;
         proxy_set_header Content-Length "";
         proxy_method GET;
-        proxy_pass http://172.18.0.3:3000/_public_gate/@REV@;
+        proxy_pass @AUTH_UPSTREAM@/_public_gate/@REV@;
     }
     location / {
         auth_request /_md_check;

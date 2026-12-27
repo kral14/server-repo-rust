@@ -147,12 +147,37 @@ pub async fn check_now(
     .map_err(db_error)?;
     Ok(StatusCode::ACCEPTED)
 }
+// Only the publication gate consumes this host-written, read-only peer record.
+// Never extend the application's global trusted proxy list from a route.
+async fn gateway_peer(peer: std::net::IpAddr) -> bool {
+    if std::env::var("MD_GATEWAY_PEER_FILE").as_deref() != Ok("1") { return false; }
+    let Ok(record) = tokio::fs::read_to_string("/run/mdpublic/nginx-peer").await else { return false; };
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
+    matches_peer(&record, peer, now)
+}
+
+fn matches_peer(record: &str, peer: std::net::IpAddr, now: u64) -> bool {
+    let Some((ts, address)) = record.split_once(' ') else { return false; };
+    let Ok(ts) = ts.parse::<u64>() else { return false; };
+    now >= ts && now - ts < 90 && address.parse::<std::net::IpAddr>() == Ok(peer)
+        && matches!(peer, std::net::IpAddr::V4(ip) if ip.is_private())
+}
+
+#[test]
+fn gateway_peer_is_exact_and_expires() {
+    let peer = "172.19.0.4".parse().unwrap();
+    assert!(matches_peer("100 172.19.0.4", peer, 111));
+    assert!(!matches_peer("100 172.19.0.4", peer, 190));
+    assert!(!matches_peer("100 172.19.0.5", peer, 111));
+    assert!(!matches_peer("150 172.19.0.4", peer, 111));
+}
+
 pub async fn gate(
     State(s): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     Path(revision): Path<String>,
 ) -> StatusCode {
-    if s.auth_config.trusted_proxies.contains(&peer.ip()) && super::enabled(&s.db).await.unwrap_or(false) &&
+    if (s.auth_config.trusted_proxies.contains(&peer.ip()) || gateway_peer(peer.ip()).await) && super::enabled(&s.db).await.unwrap_or(false) &&
  sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM gateway_public WHERE revision=? AND (primary_id IN ('@sample1','@sample2') OR primary_id IN (SELECT id FROM applications)))")
  .bind(revision).fetch_one(&s.db).await.unwrap_or(false){StatusCode::NO_CONTENT}else{StatusCode::FORBIDDEN}
 }

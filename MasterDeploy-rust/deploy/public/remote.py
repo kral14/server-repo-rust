@@ -12,6 +12,26 @@ import time
 
 SOCKETS = Path('/data/mdhttps/tunnels')
 NGINX_SOCKETS = '/etc/letsencrypt/tunnels'
+_CACHED_NGINX_GID = None
+
+def resolve_nginx_gid():
+    global _CACHED_NGINX_GID
+    raw_env = os.environ.get('MD_NGINX_GID', '').strip()
+    if raw_env.isdigit() and int(raw_env) > 0:
+        return int(raw_env)
+    if _CACHED_NGINX_GID is not None:
+        return _CACHED_NGINX_GID
+    try:
+        out = subprocess.run(
+            ['docker', 'exec', 'mdhttps', 'id', '-g', 'nginx'],
+            capture_output=True, text=True, timeout=4, check=True,
+        ).stdout.strip()
+        if out.isdigit() and int(out) > 0:
+            _CACHED_NGINX_GID = int(out)
+            return _CACHED_NGINX_GID
+    except (subprocess.SubprocessError, OSError):
+        pass
+    return 101
 links = {}
 failures = {}
 errors = {}
@@ -77,7 +97,7 @@ class Tunnel:
         if b'MD_BOUND\n' in (self.proc.stdout.read(4096) or b''):
             self.last = time.monotonic()
             if not self.ready:
-                os.chown(self.path,0,101)
+                os.chown(self.path,0,resolve_nginx_gid())
                 self.path.chmod(0o660)
                 self.tmp.cleanup()
                 self.ready = True

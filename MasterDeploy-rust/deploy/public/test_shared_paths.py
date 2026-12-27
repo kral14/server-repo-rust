@@ -7,7 +7,7 @@ def test_paths():
     locations=[]
     for i in range(100):
         rev=str(uuid.uuid4())
-        text=template.replace('@REV@',rev).replace('@ID@',rev.replace('-','')).replace('@PRIMARY@',f'127.0.0.1:{20000+i}').replace('@BACKUP@','').replace('172.18.0.3:3000','127.0.0.1:19999')
+        text=template.replace('@REV@',rev).replace('@ID@',rev.replace('-','')).replace('@PRIMARY@',f'127.0.0.1:{20000+i}').replace('@BACKUP@','').replace('@AUTH_UPSTREAM@','http://127.0.0.1:19999')
         sites.append(funnel.path_site(text,host,'md-path-app'+str(i),rev,locations))
         sites.append('server { listen 127.0.0.1:'+str(20000+i)+'; location / { add_header Set-Cookie "test=1"; return 200 "'+str(i)+'-$request_uri-$http_x_forwarded_prefix-$http_cookie"; } }')
     cfg="""map $http_upgrade $md_connection { default upgrade; '' close; }

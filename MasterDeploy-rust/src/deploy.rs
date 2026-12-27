@@ -1129,28 +1129,29 @@ pub async fn trigger_deployment_with_queue(
                     return;
                 }
 
-                // 2. Konteyner sağdır, indi HTTP port cavabını yoxlayırıq (5 saniyəlik grace period)
+                // A running container and an HTTP-ready application are distinct.
                 let http_check_cmd = format!(
-                    "for i in 1 2 3 4 5; do CODE=$(curl -s -o /dev/null -w '%{{http_code}}' --max-time 2 http://localhost:{}/ 2>/dev/null || echo '000'); if [ \"$CODE\" != '000' ] && [ -n \"$CODE\" ]; then echo \"$CODE\"; exit 0; fi; sleep 1; done; echo '000'",
+                    "for i in 1 2 3 4 5; do CODE=$(curl -s -o /dev/null -w '%{{http_code}}' --max-time 2 http://localhost:{}/ 2>/dev/null) || CODE=000; case \"$CODE\" in [234]??) break;; esac; [ \"$i\" = 5 ] || sleep 1; done; echo \"$CODE\"",
                     app.port
                 );
                 let http_logs = std::sync::Arc::new(tokio::sync::Mutex::new(String::new()));
-                let _ = run_ssh_cmd_stream_server_helper(&executor_clone, &server, &temp_key_path, http_check_cmd, db_clone.clone(), String::new(), http_logs.clone()).await;
-                let http_code = http_logs.lock().await.lines().last().unwrap_or("000").trim().to_string();
-
+                let checked = run_ssh_cmd_stream_server_helper(&executor_clone, &server, &temp_key_path, http_check_cmd, db_clone.clone(), String::new(), http_logs.clone()).await;
+                let output = http_logs.lock().await;
+                let code = probe_http_status(matches!(checked, Ok(true)), &output);
+                drop(output);
                 {
                     let mut lock = logs.lock().await;
-                    if http_code != "000" && !http_code.is_empty() {
-                        lock.push_str(&format!("✅ [HEALTHCHECK] Tətbiq aktivdir və cavab verir (Port: {}, HTTP Status: {})!\n", app.port, http_code));
-                    } else {
-                        lock.push_str(&format!("ℹ️ [HEALTHCHECK] Konteyner işləkdir (Status: {}). Port: {}\n", status_val, app.port));
+                    match code {
+                        Some(status @ 200..=399) => lock.push_str(&format!("✅ [HEALTHCHECK] Port: {}, HTTP Status: {}\n", app.port, status)),
+                        Some(status) => lock.push_str(&format!("⚠ [HEALTHCHECK] Port: {}, HTTP Status: {}. Tətbiqin hazır olduğu təsdiqlənmədi.\n", app.port, status)),
+                        None => lock.push_str(&format!("⚠ [HEALTHCHECK] Port {} üçün HTTP cavabı təsdiqlənmədi.\n", app.port)),
                     }
-                    lock.push_str("[SUCCESS] Tətbiq uğurla deploy olundu və yayımdadır! 🎉\n");
+                    lock.push_str("[SUCCESS] Konteyner işə salındı.\n");
                     lock.push_str("[CLEANUP] Köhnə Docker image-ları təmizlənir...\n");
                     let _ = update_logs_helper(&db_clone, &deploy_id, &lock).await;
                 }
 
-                let _ = run_ssh_cmd_stream_server_helper(
+                let cleanup = run_ssh_cmd_stream_server_helper(
                     &executor_clone,
                     &server,
                     &temp_key_path,
@@ -1161,7 +1162,11 @@ pub async fn trigger_deployment_with_queue(
                 ).await;
                 {
                     let mut lock = logs.lock().await;
-                    lock.push_str("[CLEANUP] ✅ Köhnə image-lar silindi.\n");
+                    lock.push_str(if matches!(cleanup, Ok(true)) {
+                        "[CLEANUP] ✅ Təmizləmə tamamlandı.\n"
+                    } else {
+                        "[CLEANUP] ⚠ Təmizləmə təsdiqlənmədi.\n"
+                    });
                     let _ = update_logs_helper(&db_clone, &deploy_id, &lock).await;
                 }
                 finalize_deploy(&db_clone, &executor_clone, &deploy_id, &app_id_clone, "success").await;
@@ -1676,6 +1681,17 @@ pub async fn finalize_deploy(
     app_id: &str,
     status: &str,
 ) {
+    finalize_deploy_with_app_status(db, executor, deploy_id, app_id, status, None).await;
+}
+
+pub async fn finalize_deploy_with_app_status(
+    db: &SqlitePool,
+    executor: &std::sync::Arc<dyn crate::executor::CommandExecutor>,
+    deploy_id: &str,
+    app_id: &str,
+    status: &str,
+    app_status_override: Option<&str>,
+) {
     // rows_affected == 0 erkən dönüşündə də cancellation qeydiyyatı mütləq təmizlənsin
     executor.unregister_deployment(deploy_id).await;
 
@@ -1687,22 +1703,37 @@ pub async fn finalize_deploy(
         "failed"
     };
 
+    let app_status = app_status_override.unwrap_or(if final_status == "success" {
+        "running"
+    } else if final_status == "cancelled" {
+        "stopped"
+    } else {
+        "failed"
+    });
+
+    // deployments.finished_at və applications.status yenilənməsini eyni tranzaksiyada icra et ki,
+    // uğurlu rollback sonrası heç bir paralel sorğu keçici 'failed' tətbiq statusu görməsin.
+    let mut tx = match db.begin().await {
+        Ok(t) => t,
+        Err(_) => return,
+    };
+
     let res = if final_status == "cancelled" {
         sqlx::query("UPDATE deployments SET status = 'cancelled', finished_at = CURRENT_TIMESTAMP WHERE id = ?")
             .bind(deploy_id)
-            .execute(db)
+            .execute(&mut *tx)
             .await
     } else {
         // Əgər deployment artıq cancelled-dirsə, status-u 'success' etmirik, lakin gecikmiş işçi bitdiyi üçün finished_at möhürünü vururuq!
         let _ = sqlx::query("UPDATE deployments SET finished_at = CURRENT_TIMESTAMP WHERE id = ? AND status = 'cancelled' AND finished_at IS NULL")
             .bind(deploy_id)
-            .execute(db)
+            .execute(&mut *tx)
             .await;
 
         sqlx::query("UPDATE deployments SET status = ?, finished_at = CURRENT_TIMESTAMP WHERE id = ? AND status != 'cancelled'")
             .bind(final_status)
             .bind(deploy_id)
-            .execute(db)
+            .execute(&mut *tx)
             .await
     };
 
@@ -1712,6 +1743,7 @@ pub async fn finalize_deploy(
     };
 
     if rows_affected == 0 {
+        let _ = tx.commit().await;
         return;
     }
 
@@ -1719,11 +1751,10 @@ pub async fn finalize_deploy(
         let _ = sqlx::query("UPDATE deployments SET status = 'stopped' WHERE application_id = ? AND status = 'success' AND id != ?")
             .bind(app_id)
             .bind(deploy_id)
-            .execute(db)
+            .execute(&mut *tx)
             .await;
     }
 
-    let app_status = if final_status == "success" { "running" } else if final_status == "cancelled" { "stopped" } else { "failed" };
     let _ = sqlx::query(
         "UPDATE applications 
          SET status = ? 
@@ -1733,8 +1764,12 @@ pub async fn finalize_deploy(
     .bind(app_status)
     .bind(app_id)
     .bind(deploy_id)
-    .execute(db)
+    .execute(&mut *tx)
     .await;
+
+    if tx.commit().await.is_err() {
+        return;
+    }
 
     if let Ok(Some(app)) = sqlx::query_as::<_, Application>("SELECT * FROM applications WHERE id = ?").bind(app_id).fetch_optional(db).await {
         if final_status == "success" {
@@ -2393,19 +2428,7 @@ async fn perform_rollback_and_finalize(
                 lock_rb.push_str("[ROLLBACK SUCCESS] Uğursuz quraşdırmadan sonra əvvəlki işlək versiyaya geri qayıdış (rollback) tamamlandı! 🎉 Layihə aktiv qalacaq.\n");
                 let _ = update_logs_helper(db, deploy_id, &lock_rb).await;
             }
-            finalize_deploy(db, executor, deploy_id, app_id, "failed").await;
-
-            // Yalnız cari sahib (owner) hələ bu deploy-dursa tətbiq statusunu 'running' bərpa et
-            let _ = sqlx::query(
-                "UPDATE applications
-                 SET status = 'running'
-                 WHERE id = ?
-                   AND (current_deployment_id = ? OR current_deployment_id IS NULL)"
-            )
-            .bind(app_id)
-            .bind(deploy_id)
-            .execute(db)
-            .await;
+            finalize_deploy_with_app_status(db, executor, deploy_id, app_id, "failed", Some("running")).await;
         }
         _ => {
             {
@@ -2453,3 +2476,20 @@ pub async fn recover_deployments_on_startup(db: &SqlitePool) -> usize {
     count
 }
 
+
+fn probe_http_status(completed: bool, output: &str) -> Option<u16> {
+    let raw = output.lines().last()?.trim();
+    if !completed || raw.len() != 3 { return None; }
+    raw.parse::<u16>().ok().filter(|n| (200..600).contains(n))
+}
+
+#[test]
+fn http_probe_rejects_transport_errors_and_preserves_http_errors() {
+    for raw in ["", "000", "000000", "curl failed", "600"] {
+        assert_eq!(probe_http_status(true, raw), None);
+    }
+    assert_eq!(probe_http_status(false, "200"), None);
+    for status in [200, 302, 403, 503] {
+        assert_eq!(probe_http_status(true, &status.to_string()), Some(status));
+    }
+}

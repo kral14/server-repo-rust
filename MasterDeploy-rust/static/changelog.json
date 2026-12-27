@@ -1,5 +1,15 @@
 [
   {
+    "version": "v1.0.196",
+    "date": "27.12.2026 22:16",
+    "changes": [
+      "MasterGateway üçün quraşdırma, təmir, silinmə və real xidmət statusu yeniləndi.",
+      "İlk quraşdırmada administrator hesabı yaradılmadan əvvəl baş verən MFA yoxlama xətası düzəldildi.",
+      "Host köməkçisində uğursuz yeniləmədən sonra konteyner və SQLite bazasının bərpası əlavə edildi.",
+      "HTTPS sertifikatı üçün 80-ci port boş saxlanılır. Mövcud serverdə host yenilikləri üçün install.sh --migrate və Gateway təmiri tələb oluna bilər."
+    ]
+  },
+  {
     "version": "v1.0.195",
     "date": "26.12.2026 20:03",
     "changes": [

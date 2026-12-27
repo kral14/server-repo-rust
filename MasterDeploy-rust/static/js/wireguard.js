@@ -102,7 +102,7 @@ function mountWireGuard(container) {
                 if(!on || confirm('VPN bağlantıları kəsiləcək. SSH tunelinin işlədiyinə əminsiniz?')) update({op:on?'stop':'install'});
             };
             el('#wg-body').hidden=!on;
-            el('#wg-address').textContent=status.endpoint+':51820 UDP · VPN paneli http://10.77.152.1:3000';
+            el('#wg-address').textContent=status.endpoint+':51820 UDP · '+(status.panel_url?'VPN paneli '+status.panel_url:(status.vpn_ip?'VPN paneli http://'+status.vpn_ip+':3000':'VPN paneli aktivdir'));
             journal.textContent=status.events.join('\n') || 'Hələ əməliyyat yoxdur.';
             const peers=el('#wg-peers');
             peers.textContent=status.peers.length?'':'Hələ cihaz əlavə edilməyib.';
