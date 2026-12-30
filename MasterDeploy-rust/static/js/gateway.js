@@ -2,19 +2,26 @@ const gatewayEndpoint = '/api/gateway';
 
 async function gatewayRequest(path, options) {
     const response = await fetch(gatewayEndpoint + path, options);
-    if (!response.ok) throw new Error(await response.text() || 'Gateway sorğusu uğursuz oldu');
+    if (!response.ok) {
+        const error = new Error(await response.text() || 'Gateway sorğusu uğursuz oldu');
+        error.status = response.status;
+        throw error;
+    }
     return response;
 }
 
-async function renderProjectUrls(box, appId) {
-    const output = document.createElement('div');
-    output.setAttribute('role','status');
-    output.textContent='HTTPS linkləri yoxlanılır…';
-    box.prepend(output);
+async function renderProjectUrls(box, appId, current) {
+    if (box.dataset.app !== appId) {
+        box.replaceChildren();
+        box.dataset.app = appId;
+    }
+    box.setAttribute('aria-busy','true');
+    if (!box.childElementCount) box.textContent='HTTPS linkləri yüklənir…';
     try {
         const {routes,paused=[],report} = await (await gatewayRequest('/public',{cache:'no-store'})).json();
-        if (!output.isConnected || currentAppDetailsId !== appId) return;
-        output.replaceChildren();
+        if (!current()) return;
+        const output = document.createElement('div');
+        output.setAttribute('role','status');
         for (const route of [...routes,...paused]) {
             if (route.primary_id !== appId) continue;
             const row = document.createElement('div');
@@ -24,7 +31,7 @@ async function renderProjectUrls(box, appId) {
                 row.textContent=route.slug+' · Yayım dayandırılıb';
                 continue;
             }
-            const url=gatewayAddress(report,route);
+            const {url,message,active}=gatewayLinkState(report,route);
             if (url) {
                 const a=document.createElement('a');
                 a.href=url;
@@ -40,14 +47,24 @@ async function renderProjectUrls(box, appId) {
                 row.append(a,copy);
             }
             const status=document.createElement('small');
-            status.textContent=url ? report.routes[route.slug].message || 'HTTPS aktivdir' :
-                (sharedGatewayUrl(report,route.slug) || route.slug)+' · Aktivlik təsdiqlənməyib';
+            status.textContent=message;
+            if (!active) status.style.color='var(--gw-alert, #fbbf24)';
             status.style.overflowWrap='anywhere';
             row.append(status);
         }
         if (!output.childElementCount) output.textContent='İctimai HTTPS linki yaradılmayıb.';
-    } catch {
-        output.textContent='HTTPS linkləri yüklənmədi. Yenidən yoxlamaq üçün layihə linklərini açın.';
+        const links=document.createElement('button');
+        links.className='btn btn-secondary btn-sm';
+        links.type='button';
+        links.textContent='Layihə linkləri';
+        links.onclick=()=>showProjectLinks(appId);
+        box.replaceChildren(output,links);
+    } catch (error) {
+        if (!current()) return;
+        if (error.status === 403 || error.status === 401) box.replaceChildren();
+        else box.textContent='HTTPS linkləri yüklənmədi. Yenidən cəhd edin.';
+    } finally {
+        if (current()) box.removeAttribute('aria-busy');
     }
 }
 
@@ -67,38 +84,25 @@ function setGatewayReplicas(select, names, primary, previous = '') {
     if (previous && previous !== primary && names.has(previous)) select.value = previous;
 }
 
+let gatewayRefreshId = 0;
 async function refreshGateways() {
     const appId = currentAppDetailsId;
     const form = document.getElementById('gateway-form');
     const box=document.getElementById('app-public-gateway');
-    if(box) box.replaceChildren();
+    const requestId = ++gatewayRefreshId;
+    const current = () => requestId === gatewayRefreshId && appId === currentAppDetailsId && form.isConnected;
+    if (box) renderProjectUrls(box, appId, current);
     form.hidden = true;
     form.dataset.app = '';
     document.getElementById('gateway-list').replaceChildren();
     const message = document.getElementById('gateway-message');
-    message.textContent = 'Yoxlanılır…';
+    message.textContent = 'Yerli portlar yüklənir…';
     try {
-        const status = await fetch('/api/plugins',{cache:'no-store'});
-        if (!status.ok) throw new Error('Modullar yüklənmədi');
-        if (!(await status.json()).some(p => p.id === 'mastergateway' && p.installed)) {
-            if (appId === currentAppDetailsId) message.textContent = 'Modullar bölməsində MasterGateway quraşdırın.';
-            return;
-        }
-        if (box && currentAppDetailsId===appId) {
-            const links=document.createElement('button');
-            links.className='btn btn-secondary btn-sm';
-            links.type='button';
-            links.textContent='Layihə linkləri';
-            links.onclick=()=>showProjectLinks(appId);
-            box.replaceChildren(links);
-            renderProjectUrls(box,appId);
-        }
-        if (appId !== currentAppDetailsId) return;
         const [names, routes] = await Promise.all([
             gatewayReplicaNames(appId),
             gatewayRequest('').then(res => res.json())
         ]);
-        if (appId !== currentAppDetailsId) return;
+        if (!current()) return;
         setGatewayReplicas(document.getElementById('gateway-secondary'), names, appId);
         const used = new Set(routes.map(r => r.route.port));
         let port = 18080;
@@ -139,7 +143,10 @@ async function refreshGateways() {
             row.append(link, primary + fallback, listening ? 'Port açıqdır' : 'Port bağlıdır', remove);
             list.append(row);
         }
-    } catch (error) { if (currentAppDetailsId === appId) message.textContent = error.message; }
+    } catch (error) {
+        if (current()) message.textContent = error.status === 403 && error.message.includes('MasterGateway aktiv deyil')
+            ? 'Modullar bölməsində MasterGateway quraşdırın.' : error.message;
+    }
 }
 
 async function saveGateway(event) {

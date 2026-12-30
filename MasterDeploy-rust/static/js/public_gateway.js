@@ -15,13 +15,29 @@ function gatewaySlug(label, routes, project) {
     return name;
 }
 
-function gatewayAddress(report,route) {
+function gatewayLinkState(report,route) {
     const item=report?.routes?.[route.slug];
-    if (!item?.active || Math.abs(Date.now()/1000-report.time)>=90) return '';
-    if (item.revision && item.revision!==route.revision && route.revision) return '';
-    if(route.slug.startsWith('md-path-'))return sharedGatewayUrl(report,route.slug);
-    const host=item.hostname || (!automaticGateway(route.slug) && report.suffix && route.slug+'.'+report.suffix);
-    return host && /^[a-z0-9.-]+(?::(?:8443|10000))?$/.test(host)?'https://'+host+'/':'';
+    if (!Number.isFinite(report?.time) || Math.abs(Date.now()/1000-report.time)>=90)
+        return {url:'', message:'Gateway statusu köhnəlib. Aktivlik təsdiqlənməyib.'};
+    if (!item || (item.revision && route.revision && item.revision!==route.revision))
+        return {url:'', message:'Gateway yeni ünvanı hazırlayır…'};
+    // A configured HTTPS address may still serve 503 while its upstream recovers.
+    let url='';
+    if (route.slug.startsWith('md-path-')) {
+        url=sharedGatewayUrl(report,route.slug);
+    } else {
+        const host=item.hostname || (!automaticGateway(route.slug) && report.suffix && route.slug+'.'+report.suffix);
+        if (host && /^[a-z0-9.-]+(?::(?:8443|10000))?$/.test(host)) url='https://'+host+'/';
+    }
+    const active=!!(item.active && url);
+    const message=active ? item.message || 'HTTPS aktivdir' :
+        (url ? 'Xidmət hazırda əlçatan deyil. ' : '') + (item.message || 'Aktivlik təsdiqlənməyib.');
+    return {url,active,message};
+}
+
+function gatewayAddress(report,route) {
+    const state=gatewayLinkState(report,route);
+    return state.active ? state.url : '';
 }
 
 async function copyGatewayUrl(url,button) {
@@ -104,16 +120,15 @@ async function showProjectLinks(id) {
                     continue;
                 }
                 const state=live && report.routes?.[route.slug];
-                const url=gatewayAddress(report,route);
-                const reserved=sharedGatewayUrl(report,route.slug);
-                if(reserved && !url)add(section,'p',reserved);
+                const link=gatewayLinkState(report,route);
+                const url=link.url;
                 add(section,'strong',automaticGateway(route.slug)?'Tailscale Funnel':'MasterGateway HTTPS');
                 if(url){
                     const a=add(add(section,'p',''),'a',url);
                     a.href=url;a.target='_blank';a.rel='noopener noreferrer';
                     action(section,'Linki kopyala',b=>copyGatewayUrl(url,b),true);
                 }
-                add(section,'p',state?.message||'Link hazırlanır…');
+                add(section,'p',link.message);
                 if(state?.last_ok_at)add(section,'p','Son uğurlu cavab: '+state.last_ok_at);
                 if(state?.checked_at)add(section,'p','Son əl ilə yoxlama: '+state.checked_at);
                 action(section,'İndi yoxla',()=>refresh('/'+route.slug+'/check'));
@@ -260,10 +275,11 @@ async function mountPublicGateway(box, appId) {
             actions.className='gw-actions';
             row.append(info,actions);
             const r=report?.routes?.[route.slug];
-            const ready=gatewayAddress(report,route);
-            const title=document.createElement(ready?'a':'strong');
+            const link=gatewayLinkState(report,route);
+            const ready=link.active;
+            const title=document.createElement(link.url?'a':'strong');
             title.textContent=sharedGatewayUrl(report,route.slug)||r?.hostname||(automaticGateway(route.slug)?'Tailscale Funnel':(known?route.slug+'.'+known:route.slug+' (suffix təyin edilməyib)'));
-            if(ready){title.href=ready;title.target='_blank';title.rel='noopener noreferrer';}
+            if(link.url){title.href=link.url;title.target='_blank';title.rel='noopener noreferrer';}
             heading.append(title);
             const state=document.createElement('span');
             state.className='gw-state';
@@ -272,10 +288,10 @@ async function mountPublicGateway(box, appId) {
             const isIdle=!r || r.status_source==='idle' || (!effectiveStatus || effectiveStatus==='—');
             const isDegradedBackup=r?.served_by==='backup';
             state.dataset.kind=ready&&!r.pending?((isIdle||isDegradedBackup)?'pending':(isOk?'active':'error')):(!live||!r||r.pending?'pending':'error');
-            state.textContent=live?(r?.message||'Növbədədir…'):'Status köhnəlib';
+            state.textContent=link.message;
             heading.append(state);
             if(!r||r.pending||r.check_pending)pending=true;
-            if(ready)actions.append(button('Linki kopyala',e=>copyGatewayUrl(ready,e.currentTarget)));
+            if(link.url)actions.append(button('Linki kopyala',e=>copyGatewayUrl(link.url,e.currentTarget)));
             actions.append(button('İndi yoxla',()=>refresh('/'+route.slug+'/check',{method:'POST'})));
             const meta=document.createElement('div');
             meta.className='gw-meta';

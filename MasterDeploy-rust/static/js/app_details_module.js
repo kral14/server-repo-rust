@@ -512,7 +512,7 @@ function stopRuntimeStatusPolling() {
 function renderRuntimeStatusState(app) {
     const dict = getAppStatusDict();
     const statusColors = {
-        'running': '#00e676', 'success': '#00e676',
+        'running': '#00e676', 'success': '#00e676', 'restarting': '#f59e0b',
         'failed': '#ff1744', 'deploying': '#38bdf8',
         'building': '#00d2ff', 'queued': '#f59e0b',
         'cancelled': '#ff9800', 'idle': '#9aa0a6',

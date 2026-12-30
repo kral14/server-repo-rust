@@ -953,7 +953,7 @@ impl StatusProbeManager {
         record_peak(&self.peak_ssh_probes, cur);
 
         let cmd = format!(
-            "sudo docker inspect -f '{{{{.State.Running}}}}' {} 2>/dev/null || echo 'false'",
+            "sudo docker inspect -f '{{{{if .State.Restarting}}}}restarting{{{{else}}}}{{{{.State.Running}}}}{{{{end}}}}' {} 2>/dev/null || echo 'false'",
             crate::utils::shell_escape(&app.name)
         );
 
@@ -988,8 +988,14 @@ impl StatusProbeManager {
         match probe_res {
             Ok((0, stdout, stderr)) => {
                 let trimmed = stdout.trim();
-                if trimmed == "true" || trimmed == "false" {
-                    let next_status = if trimmed == "true" { "running" } else { "stopped" };
+                // Docker keeps Running=true during restart backoff.
+                let state = match trimmed {
+                    "true" => Some("running"),
+                    "false" => Some("stopped"),
+                    "restarting" => Some("restarting"),
+                    _ => None,
+                };
+                if let Some(next_status) = state {
                     let upd = sqlx::query(
                         "UPDATE applications \
                          SET status = ?, runtime_status = ?, runtime_checked_at = ?, runtime_error = NULL, runtime_latency_ms = ? \

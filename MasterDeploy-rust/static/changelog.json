@@ -1,5 +1,14 @@
 [
   {
+    "version": "v1.0.201",
+    "date": "30.12.2026 22:21",
+    "changes": [
+      "MasterGateway ünvanı təsdiqlənibsə, xidmət müvəqqəti əlçatmaz olanda da linki görmək və kopyalamaq olur. Xidmətin vəziyyəti ayrıca göstərilir.",
+      "Eyni layihə yenilənərkən link ekranda qalır. Linklər bütün modulların yoxlanmasını gözləmədən yüklənir. Köhnə cavablar yeni ünvanı əvəz etmir.",
+      "Docker konteyneri yenidən başlama mərhələsindədirsə, panel RESTARTING göstərir."
+    ]
+  },
+  {
     "version": "v1.0.200",
     "date": "30.12.2026 21:41",
     "changes": [

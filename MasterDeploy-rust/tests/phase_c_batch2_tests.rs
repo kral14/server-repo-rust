@@ -823,6 +823,19 @@ async fn test_c2_6_manual_refresh_updates_fresh_running_and_stopped_states() {
     assert_eq!(b3["runtime_status"].as_str(), Some("stopped"));
     assert_eq!(b3["runtime_freshness"].as_str(), Some("fresh"));
 
+    exec.set_ip_behavior("10.254.0.5", Duration::from_millis(5), MockSshOutcome::Ok("restarting\n".into())).await;
+    let res = app.oneshot(
+        Request::builder()
+            .method(Method::POST)
+            .uri("/api/applications/app-ok/refresh-status")
+            .header(header::COOKIE, &cookie)
+            .header("X-MD-CSRF", "1")
+            .body(Body::empty()).unwrap()
+    ).await.unwrap();
+    let body: serde_json::Value = serde_json::from_slice(&axum::body::to_bytes(res.into_body(), 64 * 1024).await.unwrap()).unwrap();
+    assert_eq!(body["status"], "restarting");
+    assert_eq!(body["runtime_status"], "restarting");
+
     let _ = std::fs::remove_dir_all(&dir);
 }
 

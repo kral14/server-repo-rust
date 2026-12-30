@@ -62,18 +62,27 @@ async fn projects(s: &AppState) -> Result<Vec<(String, String)>, Error> {
 pub async fn list(State(s): State<AppState>) -> Result<Json<Value>, Error> {
     require_enabled(&s.db).await?;
     let projects = projects(&s).await?;
-    let entries = sqlx::query_as::<_, Publication>(
-        "SELECT slug,primary_id,backup_id,health FROM gateway_public ORDER BY slug",
+    let entries = sqlx::query_as::<_, (String, String, Option<String>, String, String)>(
+        "SELECT slug,primary_id,backup_id,health,revision FROM gateway_public ORDER BY slug",
     )
     .fetch_all(&s.db)
     .await
     .map_err(db_error)?;
     let paused = sqlx::query_as::<_, Publication>("SELECT slug,primary_id,backup_id,health FROM gateway_paused ORDER BY slug")
         .fetch_all(&s.db).await.map_err(db_error)?;
-    let report = tokio::fs::read("/run/mdpublic/status.json")
+    let mut report = tokio::fs::read("/run/mdpublic/status.json")
         .await
         .ok()
         .and_then(|d| serde_json::from_slice::<Value>(&d).ok());
+    // Slugs can be reassigned while the host is still serving its previous snapshot.
+    let entries: Vec<_> = entries.into_iter().map(|(slug, primary_id, backup_id, health, revision)| {
+        if let Some(rows) = report.as_mut().and_then(|r| r.get_mut("routes")).and_then(Value::as_object_mut) {
+            if rows.get(&slug).and_then(|r| r["revision"].as_str()).is_some_and(|rev| rev != revision) {
+                rows.remove(&slug);
+            }
+        }
+        Publication { slug, primary_id, backup_id, health }
+    }).collect();
     Ok(Json(
         json!({"projects":projects,"routes":entries,"paused":paused,"report":report}),
     ))
