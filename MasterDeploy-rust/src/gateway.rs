@@ -44,12 +44,73 @@ static LISTENERS: std::sync::LazyLock<Mutex<HashMap<u16, JoinHandle<()>>>> =
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/", get(list).post(add))
+        .route("/replicas/:id", get(replicas))
         .route("/public",get(public::list).post(public::publish))
         .route("/public/:slug",axum::routing::delete(public::stop))
         .route("/public/:slug/manage", axum::routing::post(public::manage))
         .route("/public/:slug/check",axum::routing::post(public::check_now))
         .route("/demo", get(demo::status).post(demo::change))
         .route("/:port", axum::routing::delete(remove))
+}
+
+// The host bridge and the web process must use the same eligibility rule.
+// Compute on read so changing a deployment cannot silently redirect traffic.
+const REPLICA_VIEW: &str = r#"
+CREATE VIEW IF NOT EXISTS gateway_replicas AS
+SELECT a.id AS primary_id, b.id AS backup_id
+FROM applications a JOIN applications b ON a.server_id <> b.server_id
+JOIN servers sa ON sa.id = a.server_id
+JOIN servers sb ON sb.id = b.server_id
+WHERE (CASE WHEN sa.ip IN ('localhost','local','::1') THEN '127.0.0.1' ELSE sa.ip END)
+   <> (CASE WHEN sb.ip IN ('localhost','local','::1') THEN '127.0.0.1' ELSE sb.ip END)
+  AND b.port BETWEEN 1 AND 65535
+  AND coalesce(a.deploy_type,'git') = coalesce(b.deploy_type,'git')
+  AND coalesce(a.work_dir,'') = coalesce(b.work_dir,'')
+  AND coalesce(a.entrypoint,'') = coalesce(b.entrypoint,'')
+  AND coalesce(a.command,'') = coalesce(b.command,'')
+  AND coalesce(a.run_command,'') = coalesce(b.run_command,'')
+  AND (
+    (coalesce(a.deploy_type,'git') = 'git'
+     AND trim(a.repo_url) <> '' AND a.repo_url = b.repo_url
+     AND trim(a.branch) <> '' AND a.branch = b.branch
+     AND coalesce(a.build_pack_type,'dockerfile') = coalesce(b.build_pack_type,'dockerfile')
+     AND coalesce(a.build_command,'') = coalesce(b.build_command,'')
+     AND coalesce(a.dockerfile_path,'') = coalesce(b.dockerfile_path,'')
+     AND coalesce(a.target,'') = coalesce(b.target,''))
+    OR (a.deploy_type = 'image' AND trim(a.registry_image) <> ''
+        AND a.registry_image = b.registry_image)
+  )
+"#;
+
+async fn replicas(State(s): State<AppState>, Path(id): Path<String>) -> Result<Json<Vec<(String, String)>>, Error> {
+    require_enabled(&s.db).await?;
+    // Include the primary label for existing local routes. Never send source or ENV data.
+    let rows = sqlx::query_as(
+        "SELECT a.id, CASE WHEN a.id = ?1 THEN a.name ELSE a.name || ' · ' || s.name END
+         FROM applications a JOIN servers s ON s.id=a.server_id
+         WHERE a.id = ?1 OR a.id IN (SELECT backup_id FROM gateway_replicas WHERE primary_id = ?1)
+         ORDER BY a.name,s.name",
+    )
+    .bind(id)
+    .fetch_all(&s.db)
+    .await
+    .map_err(db_error)?;
+    Ok(Json(rows))
+}
+
+async fn require_replica(pool: &SqlitePool, primary: &str, backup: &str) -> Result<(), Error> {
+    let valid: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM gateway_replicas WHERE primary_id=? AND backup_id=?)",
+    )
+    .bind(primary)
+    .bind(backup)
+    .fetch_one(pool)
+    .await
+    .map_err(db_error)?;
+    if !valid {
+        return Err((StatusCode::BAD_REQUEST, "Yalnız eyni layihənin başqa serverdəki nüsxəsini seçin."));
+    }
+    Ok(())
 }
 
 async fn routes(pool: &SqlitePool) -> Result<Vec<Route>, Error> {
@@ -125,6 +186,7 @@ async fn add(State(state): State<AppState>, Json(route): Json<Route>) -> Result<
     require_enabled(&state.db).await?;
     let primary = address(&state.db, &route.app_id).await?;
     if let Some(id) = &route.fallback {
+        require_replica(&state.db, &route.app_id, id).await?;
         if address(&state.db, id).await? == primary {
             return Err((StatusCode::BAD_REQUEST, "Ehtiyat ünvan fərqli olmalıdır"));
         }
@@ -184,7 +246,11 @@ async fn serve(listener: TcpListener, pool: SqlitePool, route: Route) {
                     let mut upstream=connect(&pool,&route.app_id).await;
                     // Fail over only before any request bytes have been sent.
                     if upstream.is_none(){
-                        if let Some(id)=route.fallback {upstream=connect(&pool,&id).await;}
+                        if let Some(id) = route.fallback {
+                            if require_replica(&pool, &route.app_id, &id).await.is_ok() {
+                                upstream = connect(&pool, &id).await;
+                            }
+                        }
                     }
                     if let Some(mut target)=upstream{
                         let _=tokio::io::copy_bidirectional(&mut client,&mut target).await;
@@ -206,6 +272,7 @@ pub async fn restore(pool: &SqlitePool) {
 }
 
 async fn initialize(pool: &SqlitePool) -> Result<(), Error> {
+    sqlx::query(REPLICA_VIEW).execute(pool).await.map_err(db_error)?;
     public::init(pool).await?;
     sqlx::query("CREATE TABLE IF NOT EXISTS plugins (id TEXT PRIMARY KEY, name TEXT, description TEXT, installed INTEGER, version TEXT)")
         .execute(pool).await.map_err(db_error)?;

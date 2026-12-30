@@ -1,4 +1,5 @@
 import json
+from contextlib import closing
 import os
 import sqlite3
 import subprocess
@@ -80,6 +81,21 @@ class PassiveHealthTests(unittest.TestCase):
 
     def read_status(self):
         return json.loads((self.report / "status.json").read_text(encoding="utf-8"))
+
+    def test_only_compatible_saved_backups_are_routed(self):
+        with closing(sqlite3.connect(self.db_path)) as con:
+            con.execute("CREATE TABLE gateway_routes(port,app_id,fallback)")
+            con.execute("INSERT INTO gateway_routes VALUES(18080,'app-a','app-b')")
+            con.execute("UPDATE gateway_public SET backup_id='app-b' WHERE primary_id='app-a'")
+            con.execute("CREATE TABLE pairs(primary_id,backup_id)")
+            con.execute("CREATE VIEW gateway_replicas AS SELECT * FROM pairs")
+            con.execute("INSERT INTO pairs VALUES('app-a','app-b')")
+            self.assertEqual(controller.read_routes(con, local=True), [(18080,'app-a','app-b')])
+            self.assertEqual(controller.read_routes(con)[0][2], 'app-b')
+            con.execute("DELETE FROM pairs")
+            self.assertEqual(controller.read_routes(con, local=True), [(18080,'app-a',None)])
+            self.assertEqual(controller.read_routes(con)[0], ('route-a','app-a',None,'/health',self.rev_a))
+            self.assertEqual(con.execute('SELECT fallback FROM gateway_routes').fetchone()[0], 'app-b')
 
     def test_zero_idle_probes_by_default_and_idle_does_not_imply_health(self):
         probes = []

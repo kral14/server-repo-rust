@@ -95,6 +95,13 @@ pub async fn publish(
             "Ünvanı, yoxlama yolunu və layihələri yoxlayın.",
         ));
     }
+    if let Some(id) = &p.backup_id {
+        let sample = matches!((p.primary_id.as_str(), id.as_str()),
+            ("@sample1", "@sample2") | ("@sample2", "@sample1"));
+        if !sample {
+            super::require_replica(&s.db, &p.primary_id, id).await?;
+        }
+    }
     let mut tx = s.db.begin().await.map_err(db_error)?;
     sqlx::query("DELETE FROM gateway_paused WHERE slug=? AND primary_id=?")
         .bind(&p.slug).bind(&p.primary_id).execute(&mut *tx).await.map_err(db_error)?;

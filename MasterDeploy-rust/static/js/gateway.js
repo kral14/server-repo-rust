@@ -51,6 +51,22 @@ async function renderProjectUrls(box, appId) {
     }
 }
 
+async function gatewayReplicaNames(appId) {
+    const res = await gatewayRequest('/replicas/' + encodeURIComponent(appId), {cache: 'no-store'});
+    return new Map(await res.json());
+}
+
+function setGatewayReplicas(select, names, primary, previous = '') {
+    select.replaceChildren(new Option('Yoxdur', ''));
+    for (const [id, name] of names) {
+        if (id !== primary) select.add(new Option(name, id));
+    }
+    const empty = select.options.length === 1;
+    select.disabled = empty;
+    select.closest('label').style.display = empty ? 'none' : '';
+    if (previous && previous !== primary && names.has(previous)) select.value = previous;
+}
+
 async function refreshGateways() {
     const appId = currentAppDetailsId;
     const form = document.getElementById('gateway-form');
@@ -77,17 +93,13 @@ async function refreshGateways() {
             box.replaceChildren(links);
             renderProjectUrls(box,appId);
         }
-        const [response, routes] = await Promise.all([
-            fetch('/api/applications', {cache: 'no-store'}),
+        if (appId !== currentAppDetailsId) return;
+        const [names, routes] = await Promise.all([
+            gatewayReplicaNames(appId),
             gatewayRequest('').then(res => res.json())
         ]);
-        if (!response.ok) throw new Error('Layihələr yüklənmədi');
-        const apps = await response.json();
-        const names = new Map(apps.map(app => [app.id, app.name]));
         if (appId !== currentAppDetailsId) return;
-        const select = document.getElementById('gateway-secondary');
-        select.replaceChildren(new Option('Yoxdur', ''));
-        for (const app of apps) if (app.id !== appId) select.add(new Option(app.name, app.id));
+        setGatewayReplicas(document.getElementById('gateway-secondary'), names, appId);
         const used = new Set(routes.map(r => r.route.port));
         let port = 18080;
         while (used.has(port) && port < 19000) port++;
@@ -123,7 +135,7 @@ async function refreshGateways() {
                 } catch (error) { if (currentAppDetailsId === appId) message.textContent = error.message; }
             };
             const primary = names.get(route.app_id) || 'Layihə tapılmadı';
-            const fallback = route.fallback ? ' / ' + (names.get(route.fallback) || 'Ehtiyat tapılmadı') : '';
+            const fallback = route.fallback ? ' / ' + (names.get(route.fallback) || 'Ehtiyat nüsxə artıq uyğun deyil') : '';
             row.append(link, primary + fallback, listening ? 'Port açıqdır' : 'Port bağlıdır', remove);
             list.append(row);
         }

@@ -170,7 +170,7 @@ async function mountPublicGateway(box, appId) {
     <p class="gw-hint">Ünvan internetə açıq olacaq. SSH bağlantısı avtomatik qurulur. Ehtiyat layihəyə yalnız GET və HEAD sorğuları yönləndirilir.</p>
     <form>
     <label>Əsas layihə<select required name="main"></select></label>
-    <label>Ehtiyat layihə<select name="backup"></select></label>
+    <label>Ehtiyat nüsxə<select name="backup" disabled></select></label>
     <label>Ünvanın əvvəli<input name="slug" placeholder="my-app" required pattern="[a-z][a-z0-9\\-]{1,30}[a-z0-9]" maxlength="32"></label>
     <label>Yoxlama yolu<input name="health" required value="/" maxlength="96"></label>
     <button class="btn btn-primary" type="submit">Yayımla</button>
@@ -202,27 +202,37 @@ async function mountPublicGateway(box, appId) {
         }
     }
     slug.oninput=preview;
-    function options(projects){
-        const selected=appId||main.value,second=backup.value;
+    let optionsVersion = 0;
+    async function options(projects, previous = backup.value){
+        const version = ++optionsVersion;
+        const selected = appId || main.value;
         main.replaceChildren(new Option('Layihə seç',''));
-        backup.replaceChildren(new Option('Yoxdur',''));
-        for(const [id,name] of projects) {
-            main.add(new Option(name,id));
-            if(id!==selected)backup.add(new Option(name,id));
-        }
+        for(const [id,name] of projects) main.add(new Option(name,id));
         main.value=selected; main.disabled=!!appId;
-        if([...backup.options].some(o=>o.value===second))backup.value=second;
-        main.onchange=()=>options(projects);
+        main.onchange=()=>options(projects, '');
+        setGatewayReplicas(backup, new Map(), selected);
+        if (!main.value) return;
+        form.querySelector('button').disabled = true;
+        try {
+            const sample = ['@sample1','@sample2'];
+            const eligible = sample.includes(selected) ? new Set(sample) : await gatewayReplicaNames(selected);
+            if (version !== optionsVersion) return;
+            const names = new Map(projects.filter(([id]) => eligible.has(id)));
+            setGatewayReplicas(backup, names, selected, previous);
+            form.querySelector('button').disabled = form.dataset.ready !== 'yes';
+        } catch(e) {
+            if (version === optionsVersion) msg.textContent = e.message;
+        }
     }
     function render(data) {
         const report=data.report;
         const live=report && Math.abs(Date.now()/1000-report.time)<90;
-        options(data.projects);
+        let previous = backup.value;
         if (appId && !form.dataset.initialized) {
             const existing=data.routes.find(r=>r.primary_id===appId&&!automaticGateway(r.slug));
             const label=data.projects.find(([id])=>id===appId)?.[1] || '';
             slug.value=existing?.slug || gatewaySlug(label,data.routes,appId);
-            if(existing){ health.value=existing.health; backup.value=existing.backup_id||''; }
+            if(existing){ health.value=existing.health; previous=existing.backup_id||''; }
             form.dataset.initialized='yes';
         }
         known=report?.suffix||'';
@@ -230,7 +240,9 @@ async function mountPublicGateway(box, appId) {
         preview();
         const names=new Map(data.projects);
         const missing=appId&&!names.has(appId);
-        form.querySelector('button').disabled=!live||!!missing;
+        form.dataset.ready = live && !missing ? 'yes' : 'no';
+        form.querySelector('button').disabled = true;
+        options(data.projects, previous);
         msg.textContent=!live?'HTTPS xidməti cavab vermir.':missing?'Serverin SSH açarını təsdiqləyin və layihənin portunu yoxlayın.':'';
         const expanded=new Set([...list.querySelectorAll('details[open]')].map(d=>d.closest('article').dataset.slug));
         list.replaceChildren();
@@ -296,8 +308,7 @@ async function mountPublicGateway(box, appId) {
             info.append(meta);
             if(!automaticGateway(route.slug))actions.append(button('Düzəlt',()=>{
                 main.value=route.primary_id;
-                options(data.projects);
-                backup.value=route.backup_id||'';
+                options(data.projects, route.backup_id || '');
                 slug.value=route.slug;
                 health.value=route.health;
                 preview();
@@ -326,7 +337,7 @@ async function mountPublicGateway(box, appId) {
     form.onsubmit=e=>{
         e.preventDefault();
         if(automaticGateway(slug.value)){msg.textContent='Bu ad avtomatik linklər üçün ayrılıb.';return;}
-        if(!main.value)return;
+        if(!main.value || form.querySelector('button').disabled)return;
         const previewText=find('small').textContent;
         if(!previewText.startsWith('https://')){msg.textContent='Gateway suffix təyin edilmədiyi üçün yayım başladıla bilməz.';return;}
         if(!confirm(previewText+' internetdə yayımlansın?'))return;

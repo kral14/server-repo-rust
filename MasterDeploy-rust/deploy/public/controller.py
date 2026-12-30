@@ -489,16 +489,35 @@ def _build_traffic_message(r):
         return f"HTTPS aktivdir. Son marşrut cavabı: {rs} (əsas: {r['main']})"
     return f"HTTPS aktivdir. Son marşrut cavabı: {rs}"
 
+def read_routes(db, local=False):
+    # Validate all saved pairs in one query. Older panels have no replica view.
+    source = ('SELECT port,app_id,fallback FROM gateway_routes' if local else
+              'SELECT slug,primary_id,backup_id,health,revision FROM gateway_public ORDER BY slug')
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='view' AND name='gateway_replicas'").fetchone():
+        return db.execute(source).fetchall()
+    columns = 'key,main,spare' + ('' if local else ',health,revision')
+    tail = '' if local else ',health,revision'
+    return db.execute(f'''
+        WITH saved({columns}) AS ({source})
+        SELECT key,main,CASE
+            WHEN spare IS NULL THEN NULL
+            WHEN (main,spare) IN (('@sample1','@sample2'),('@sample2','@sample1')) THEN spare
+            WHEN EXISTS(SELECT 1 FROM gateway_replicas WHERE primary_id=main AND backup_id=spare) THEN spare
+        END{tail}
+        FROM saved ORDER BY key
+    ''').fetchall()
+
+
 def sync():
     state_data=load_state()
     with closing(sqlite3.connect(DB,uri=True,timeout=3)) as db:
         on=db.execute("SELECT installed FROM plugins WHERE id='mastergateway'").fetchone()==(1,)
-        routes=db.execute('SELECT slug,primary_id,backup_id,health,revision FROM gateway_public ORDER BY slug').fetchall() if on else []
+        routes = read_routes(db) if on else []
         wanted={i for row in routes for i in row[1:3] if i}
         local_ports = None
         if os.environ.get('MD_LOOPBACK_BRIDGE') == '1':
             import host_bridge
-            local_routes = db.execute('SELECT port,app_id,fallback FROM gateway_routes').fetchall() if on else []
+            local_routes = read_routes(db, local=True) if on else []
             wanted.update(i for row in local_routes for i in row[1:] if i)
         apps=targets(db,wanted)
         if os.environ.get('MD_LOOPBACK_BRIDGE') == '1':

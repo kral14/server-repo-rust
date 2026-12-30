@@ -23,17 +23,36 @@ const assert = require('node:assert/strict');
         console.log('PASS install without projects');
         return;
         }
+        await page.evaluate(async () => {
+            const box = document.createElement('div');
+            box.id = 'public-replica-test';
+            document.body.append(box);
+            await mountPublicGateway(box, 'primary');
+        });
+        await page.waitForSelector('#public-replica-test [name=backup] option[value="backup"]', {timeout:5000});
+        assert.deepEqual(await page.$$eval('#public-replica-test [name=backup] option',els=>els.map(e=>e.value)), ['', 'backup']);
+        await page.$eval('#public-replica-test',box=>box.remove());
         await page.evaluate(() => openAppDetails('primary'));
         await page.waitForSelector('#gateway-panel summary',{visible:true});
         await page.click('#gateway-panel summary');
         await page.waitForSelector('#gateway-secondary option[value="backup"]');
         assert.equal(await page.$('#gateway-secondary option[value="primary"]'),null);
+        assert.deepEqual(await page.$$eval('#gateway-secondary option',els=>els.map(e=>e.value)), ['', 'backup']);
         await page.select('#gateway-secondary','backup');
         await page.click('#gateway-form button');
         await page.waitForSelector('#gateway-list a[href]',{visible:true});
         assert.equal(await page.$eval('#gateway-list a',link => link.href),'http://127.0.0.2:18080/');
         await page.click('#gateway-list button');
         await page.waitForFunction(() => !document.querySelector('#gateway-list a'));
-        console.log('PASS Chrome plugin installation, project selection, gateway creation and removal');
+        await page.evaluate(() => openAppDetails('other'));
+        await page.waitForFunction(() => currentAppDetailsId === 'other' && document.getElementById('gateway-panel'));
+        await page.evaluate(async () => {
+            document.getElementById('gateway-panel').open = true;
+            await refreshGateways();
+        });
+        await page.waitForFunction(() => document.querySelector('#gateway-form').dataset.app === 'other');
+        assert.deepEqual(await page.$eval('#gateway-secondary',s=>[s.disabled,s.value,s.options.length,s.getClientRects().length]),[true,'',1,0]);
+        assert.ok(await page.$eval('#gateway-port',s=>s.getClientRects().length > 0));
+        console.log('PASS Chrome filtered replica selection, optional backup, gateway creation and removal');
     } finally { await browser.close(); }
 })().catch(error=>{console.error(error);process.exitCode=1;});

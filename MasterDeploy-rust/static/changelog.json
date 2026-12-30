@@ -1,5 +1,14 @@
 [
   {
+    "version": "v1.0.200",
+    "date": "30.12.2026 21:41",
+    "changes": [
+      "MasterGateway ehtiyat seçimini başqa serverdə eyni mənbə və uyğun işə salma ayarları ilə qurulmuş nüsxələrlə məhdudlaşdırır.",
+      "Uyğun nüsxə yoxdursa, ehtiyat seçimi gizlənir. Yerli portu ehtiyatsız qoşmaq mümkündür.",
+      "Yerli və HTTPS yönləndirmələrində əlaqəsiz layihənin ehtiyat kimi saxlanması bloklanır. Mövcud HTTPS marşrutlarında uyğunluğu yenidən yoxlamaq üçün hostdakı Gateway xidməti də yenilənməlidir."
+    ]
+  },
+  {
     "version": "v1.0.199",
     "date": "30.12.2026 21:10",
     "changes": [
