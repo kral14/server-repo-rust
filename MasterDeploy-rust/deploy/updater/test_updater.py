@@ -155,6 +155,17 @@ class UpdaterTests(unittest.TestCase):
                 updater.check_update_protocol("test", {})
             self.assertEqual([c.args[0][1] for c in cmd.call_args_list], ["create","cp","rm"])
 
+    def test_progress_history_is_redacted_and_persists(self):
+        st = dict(operation_id="demo", state="running", target_version="v1.2.3")
+        updater.update_step(st, "pulling", "Bearer private-credential")
+        updater.save_status(st)
+        updater.update_step(st, "checking_db", "ok")
+        st["state"] = "succeeded"
+        updater.update_step(st, "done", "ready")
+        stored = updater.load_status()
+        self.assertNotIn("private-credential", str(stored))
+        self.assertEqual([e["progress"] for e in stored["events"]], [15, 94, 100])
+
     def test_rollback_on_validation_failure(self):
         import sqlite3
         from contextlib import closing
@@ -198,6 +209,12 @@ class UpdaterTests(unittest.TestCase):
 
         st = updater.load_status()
         self.assertEqual(st["state"], "rolled_back")
+        steps = [entry["step"] for entry in st["events"]]
+        self.assertEqual(steps[-3:], ["validating", "rolling_back", "rolled_back"])
+        self.assertIn("creating", steps)
+        self.assertIn("checking_backup", steps)
+        self.assertIn("synthetic health fail", st["events"][-2]["message"])
+        self.assertLess(st["progress"], 100)
         self.assertTrue(st["database_restored"])
         with closing(sqlite3.connect(db)) as con:
             self.assertEqual(con.execute("SELECT * FROM original").fetchall(), [(42,)])

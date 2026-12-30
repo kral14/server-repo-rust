@@ -26,6 +26,7 @@ function parseVersionNum(v) {
 }
 
 async function initSystemUpdates() {
+    resumePanelUpdate();
     try {
         const changelog = await fetchChangelog();
         if (changelog && Array.isArray(changelog) && changelog.length > 0) {
@@ -187,127 +188,289 @@ async function confirmVersionSwitch(version, isRollback) {
         title: isRollback ? 'Köhnə Versiyaya Qayıt' : 'Versiyaya Yüksəlt',
         subtitle: version,
         body: bodyHtml,
-        warning: '⚠️ Panel 5-10 saniyə söndürülüb yenidən başladılacaq.',
+        warning: 'Panel yenidən başlayanda bağlantı qısa müddətə kəsilə bilər.',
         confirmText: actionLabel,
         confirmStyle: isRollback ? '' : 'background: linear-gradient(135deg,#ff416c,#ff4b2b);',
-        onConfirm: async () => {
+        onConfirm: () => {
             closeModal('system-update-modal');
-
-            try {
-                addActivityLog(`Versiya keçidi başladılır: ${version}`, 'update');
-                const res = await fetch('/api/system/update', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ version: version })
-                });
-
-                if (res.ok) {
-                    // Pull və proses uğurludur, loading ekranını açırıq
-                    showVersionSwitchProgress(version);
-                } else {
-                    const errMsg = await res.text();
-                    showInfoCard('❌ Keçid Baş tutmadı', classifyUpdateErrorTitle(res.status, errMsg), errMsg);
-                }
-            } catch (e) {
-                // Şəbəkə kəsilməsi (fetch-in yarıda qalması) serverin sönməsi deməkdir.
-                // Buna görə əgər xəta baş verərsə lakin heç bir HTTP statusu yoxdursa, böyük ehtimal update başlayıb.
-                // Ancaq ehtiyat üçün 3 saniyə gözləyib yenidən yoxlama loadingini göstərə bilərik.
-                showVersionSwitchProgress(version);
-            }
+            showVersionSwitchProgress(version);
         }
     });
 }
 
-function showVersionSwitchProgress(targetVersion) {
-    let cleanTargetVersion = targetVersion || '';
-    if (cleanTargetVersion.startsWith('v')) {
-        cleanTargetVersion = cleanTargetVersion.substring(1);
-    }
+// Older host helpers expose only the current step. New ones also replay steps
+// completed while the web container was offline.
+const updateMilestones = {
+    queued: 1, resolving: 3, inspecting: 8, pulling: 15, verifying_image: 43,
+    compatibility: 48, backing_up: 53, checking_backup: 59, replacing: 65,
+    snapshot: 70, creating: 75, starting: 81, validating: 87, checking_db: 94
+};
+const updateResumeKey = 'md-panel-update-v1';
+let panelUpdate = null;
 
-    // Ekranı qarala, gözlə, yenilə
-    const overlay = document.createElement('div');
-    overlay.id = 'update-overlay';
-    overlay.style.cssText = 'position:fixed;top:0;left:0;width:100%;height:100%;background:rgba(18,20,30,0.95);z-index:9999;display:flex;flex-direction:column;align-items:center;justify-content:center;backdrop-filter:blur(10px);';
-    overlay.innerHTML = `
-        <div style="text-align:center; color:white;">
-            <div class="spin-icon" style="font-size:3.5rem; margin-bottom:1.5rem; display:inline-block;">🔄</div>
-            <h2 style="margin:0 0 0.5rem; font-family:'Space Grotesk',sans-serif; font-weight:600; letter-spacing:-0.5px;">Panel Yenilənir...</h2>
-            <p style="color:var(--text-secondary); margin:0 0 1.5rem; font-size:0.9rem;">Konteyner yenidən başladılır, zəhmət olmasa gözləyin</p>
-            <div style="width:240px; height:6px; background:rgba(255,255,255,0.05); border-radius:3px; overflow:hidden; margin:0 auto; box-shadow:var(--shadow-in);">
-                <div id="progress-bar" style="width:0%; height:100%; background:linear-gradient(90deg,#00d2ff,#7c3aed); border-radius:3px; transition:width 0.3s; box-shadow: 0 0 10px var(--accent-glow);"></div>
-            </div>
-            <p id="update-countdown" style="color:var(--text-secondary); font-size:0.8rem; margin-top:1.2rem; font-family:monospace;">12 saniyə...</p>
-        </div>
-    `;
-    document.body.appendChild(overlay);
-
-    let secs = 12;
-    const interval = setInterval(() => {
-        secs--;
-        const pct = Math.min(((12 - secs) / 12) * 90, 90);
-        const bar = document.getElementById('progress-bar');
-        const cd = document.getElementById('update-countdown');
-        if (bar) bar.style.width = pct + '%';
-        if (cd) cd.textContent = secs > 0 ? `${secs} saniyə...` : 'Serverə yenidən bağlanılır...';
-        if (secs <= 0) {
-            clearInterval(interval);
-            pollNewVersion(cleanTargetVersion);
-        }
-    }, 1000);
+function updateLogText(value) {
+    return String(value || '').replace(/(bearer|basic)\s+[^\s"']+/ig, '$1 ***')
+        .replace(/(gh[pousr]_|github_pat_)[\w]+/gi, '***')
+        .replace(/(https?:\/\/)[^/\s]+@/ig, '$1***@')
+        .replace(/((?:password|token|secret)\s*[=:]\s*)[^\s]+/ig, '$1***')
+        .replace(/[\x00-\x1f]+/g, ' ').slice(0, 700);
 }
 
-async function pollNewVersion(targetVersion) {
-    const cd = document.getElementById('update-countdown');
-    const bar = document.getElementById('progress-bar');
-    let attempts = 0;
+function updateIdentity(status) {
+    return status.operation_id || status.started_at || '';
+}
 
-    const pollInterval = setInterval(async () => {
-        if(!mdCanPoll())return;
-        attempts++;
-        if (cd) cd.textContent = `Yoxlanış cəhdi ${attempts} (Yeni versiya gözlənilir)...`;
-
-        try {
-            const stRes = await fetch('/api/system/update/status?t=' + Date.now(), { cache: 'no-store' });
-            if (stRes.ok) {
-                const st = await stRes.json();
-                if (st.mode === 'host_updater' && st.target_version && st.target_version.replace(/^v/, '') === targetVersion) {
-                    if (st.message && cd) cd.textContent = st.message;
-                    if (st.state === 'rolled_back' || st.state === 'failed') {
-                        clearInterval(pollInterval);
-                        document.getElementById('update-overlay')?.remove();
-                        showInfoCard('❌ Keçid Baş tutmadı', st.state === 'rolled_back' ? 'Avtomatik Rollback İcra Edildi' : 'Yeniləmə Xətası', st.message || 'Yeniləmə uğursuz oldu.');
-                        return;
-                    }
-                    if (st.step === 'pulling' && bar) bar.style.width = '40%';
-                    else if (st.step === 'backing_up' && bar) bar.style.width = '60%';
-                    else if (st.step === 'replacing' && bar) bar.style.width = '75%';
-                    else if (st.step === 'validating' && bar) bar.style.width = '90%';
-                }
-            }
-        } catch (e) { }
-
-        try {
-            const res = await fetch('/api/version?t=' + Date.now());
-            if (res.ok) {
-                const data = await res.json();
-                const currentVer = data.version || '';
-                if (currentVer.includes(targetVersion)) {
-                    if (bar) bar.style.width = '100%';
-                    if (cd) cd.textContent = 'Yeni versiya aktivdir! Səhifə yenilənir...';
-                    clearInterval(pollInterval);
-                    setTimeout(() => {
-                        window.location.href = window.location.pathname + '?t=' + Date.now();
-                    }, 800);
-                } else if (attempts > 60) {
-                    clearInterval(pollInterval);
-                    document.getElementById('update-overlay')?.remove();
-                    showInfoCard('❌ Keçid Baş tutmadı', 'Yeniləmə Timeout', 'Yeni versiya vaxtında aktivləşmədi. Yenidən yoxlayın.');
-                }
-            }
-        } catch (e) {
-            console.log("Server is offline during update restart...");
+async function updateRequest(path, options = {}, timeout = 5500) {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), timeout);
+    try {
+        const response = await fetch(path, {...options, signal: ctrl.signal, cache: 'no-store'});
+        const raw = await response.text();
+        let data;
+        try { data = JSON.parse(raw); } catch { data = {}; }
+        if (!response.ok) {
+            const message = data?.error || data?.message || (/^\s*</.test(raw) ? '' : raw);
+            throw Object.assign(new Error(updateLogText(message || ('HTTP ' + response.status))), {status:response.status});
         }
-    }, 2000);
+        return data || {};
+    } finally { clearTimeout(timer); }
+}
+
+function showVersionSwitchProgress(target, resume = null) {
+    if (panelUpdate && !panelUpdate.finished) {
+        panelUpdate.open();
+        return;
+    }
+    if (panelUpdate) panelUpdate.remove();
+    if (!document.querySelector('link[data-update-terminal]')) {
+        const css = document.createElement('link');
+        css.rel = 'stylesheet';
+        css.href = '/update-terminal.css?v=1';
+        css.dataset.updateTerminal = '';
+        document.head.append(css);
+    }
+    const op = resume || {target, start:Date.now(), previous:'', id:''};
+    const version = value => String(value || '').replace(/^v/, '');
+    const getStatus = (timeout) => updateRequest('/api/system/update/status?t=' + Date.now(), {}, timeout);
+    const dialog = document.createElement('dialog');
+    dialog.id = 'update-overlay';
+    dialog.setAttribute('aria-labelledby','md-update-title');
+    dialog.innerHTML = `
+      <header><div class="mu-brand"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 6 6 6-6 6m10 0h8"/></svg>
+        <h2 id="md-update-title">Yeniləmə terminalı</h2></div>
+        <button type="button" class="mu-close" title="Bağla" aria-label="Bağla">×</button></header>
+      <section><div class="mu-target"><span></span><time>00:00</time></div>
+        <div class="mu-state" role="status"><i></i><strong></strong><b>0%</b></div>
+        <progress max="100" value="0" title="Faiz tamamlanan mərhələlərə əsaslanır" aria-label="Yeniləmə mərhələləri"></progress>
+        <div class="mu-note">İrəliləyiş tamamlanan mərhələlərə əsaslanır.</div>
+      </section>
+      <div class="mu-log" role="log" tabindex="0" aria-label="Əməliyyat jurnalı"></div>
+      <footer><button type="button" class="mu-copy">Jurnalı kopyala</button>
+        <button type="button" class="mu-action">Gizlət</button></footer>`;
+    document.body.append(dialog);
+    const $ = sel => dialog.querySelector(sel);
+    const log = $('.mu-log');
+    const bar = $('progress');
+    const action = $('.mu-action');
+    const badge = document.createElement('button');
+    badge.type = 'button';
+    badge.className = 'mu-reopen';
+    badge.hidden = true;
+    document.body.append(badge);
+    const state = panelUpdate = {
+        open() {
+            badge.hidden = true;
+            if (!dialog.open) dialog.showModal();
+            log.scrollTop = log.scrollHeight;
+        },
+        remove() {
+            dialog.remove();
+            badge.remove();
+            if (panelUpdate === state) panelUpdate = null;
+        },
+        finished:false
+    };
+    let clock, retry, offline = false, cursor = 0, lastStep = '';
+    let deadline = Date.now() + 15 * 60 * 1000;
+    const tick = () => {
+        const s = Math.max(0,Math.floor((Date.now()-op.start)/1000));
+        $('time').textContent = [Math.floor(s/60),s%60].map(x=>String(x).padStart(2,'0')).join(':');
+    };
+    const remember = () => {
+        try { sessionStorage.setItem(updateResumeKey,JSON.stringify(op)); } catch {}
+    };
+    function line(message, tone = '', at) {
+        const follow = log.scrollHeight - log.scrollTop - log.clientHeight < 32;
+        const row = document.createElement('div');
+        const stamp = document.createElement('time');
+        const body = document.createElement('span');
+        const ms = Date.parse(at);
+        const timestamp = Number.isFinite(ms) ? ms : Date.now();
+        row.dataset.time = String(timestamp);
+        stamp.textContent = new Date(timestamp).toLocaleTimeString('az-AZ',{hour12:false});
+        body.textContent = updateLogText(message);
+        row.className = tone;
+        row.append(stamp,body);
+        // Replay entries from the outage in chronological order.
+        const next = Array.from(log.children).find(item => Number(item.dataset.time) > timestamp);
+        log.insertBefore(row, next || null);
+        if (log.childElementCount > 150) log.firstChild.remove();
+        if (follow || tone === 'error' || tone === 'ok') log.scrollTop = log.scrollHeight;
+    }
+    function progress(title, percent = 0, mode = 'running') {
+        const next = Math.max(bar.value, Math.min(mode === 'success' ? 100 : 99, Number(percent) || 0));
+        dialog.dataset.mode = mode;
+        $('strong').textContent = title;
+        bar.value = next;
+        $('b').textContent = next + '%';
+        badge.textContent = title + ' · ' + next + '%';
+    }
+    function finish(title, message, ok = false) {
+        state.finished = true;
+        clearTimeout(retry);
+        clearInterval(clock);
+        try { sessionStorage.removeItem(updateResumeKey); } catch {}
+        progress(title, ok ? 100 : 0, ok ? 'success' : 'error');
+        line(message, ok ? 'ok' : 'error');
+        action.textContent = ok ? 'Paneli yenilə' : 'Bağla';
+        action.onclick = () => ok ? location.reload() : dismiss();
+        $('.mu-note').textContent = ok ? 'Versiya və serverin yekun cavabı təsdiqləndi.' : 'Ətraflı məlumat üçün jurnala baxın.';
+        if (typeof addActivityLog === 'function') addActivityLog(target + ' · ' + title, ok ? 'success' : 'error');
+    }
+    function dismiss() {
+        dialog.close();
+        if (state.finished) state.remove();
+        else badge.hidden = false;
+    }
+    $('.mu-close').onclick = dismiss;
+    dialog.oncancel = event => {event.preventDefault(); dismiss();};
+    badge.onclick = state.open;
+    action.onclick = dismiss;
+    $('.mu-copy').onclick = async function() {
+        const text = Array.from(log.children, row => row.firstChild.textContent + '  ' + row.lastChild.textContent).join('\n');
+        try {
+            if (navigator.clipboard) await navigator.clipboard.writeText(text);
+            else {
+                const field = document.createElement('textarea');
+                field.value = text;
+                dialog.append(field);
+                field.select();
+                try { if (!document.execCommand('copy')) throw Error(); } finally { field.remove(); }
+            }
+            this.textContent = 'Kopyalandı';
+        } catch { this.textContent = 'Kopyalama alınmadı'; }
+        setTimeout(()=>this.textContent='Jurnalı kopyala',2200);
+    };
+    function lost() {
+        if (!offline) line('Panelə bağlantı kəsildi. Yenidən qoşulma gözlənilir.', 'warn');
+        offline = true;
+        progress('Yenidən qoşulur', 0, 'waiting');
+        $('.mu-note').textContent = 'Son təsdiqlənmiş mərhələ göstərilir. Panelin cavabı gözlənilir.';
+    }
+    function ingest(st) {
+        const entries = Array.isArray(st.events) ? st.events : [];
+        if (st.state === 'running' && st.message) {
+            $('.mu-note').textContent = updateLogText(st.message);
+        }
+        for (const entry of entries.slice(cursor)) {
+            const tone = entry.step === 'rolling_back' ? 'warn' : '';
+            if (entry.state === 'running') line(entry.message, tone, entry.at);
+        }
+        cursor = entries.length;
+        if (!cursor && st.state === 'running' && lastStep !== st.step) line(st.message, '', st.updated_at);
+        lastStep = st.step;
+        progress(st.step === 'rolling_back' ? 'Geri qaytarılır' : 'Panel yenilənir',
+            st.progress ?? updateMilestones[st.step]);
+    }
+    async function poll() {
+        try {
+            const st = await getStatus();
+            if (offline) {
+                offline = false;
+                line('Panelə bağlantı bərpa olundu.', 'ok');
+                progress('Vəziyyət yoxlanılır');
+            }
+            const id = updateIdentity(st);
+            const matching = version(st.target_version) === version(target);
+            if (op.id && id && (op.id !== id || !matching)) {
+                return finish('Əməliyyat dəyişdi', 'Server artıq başqa yeniləməni göstərir. Əvvəlki nəticə təsdiqlənmədi.');
+            }
+            if (matching && (!id || id !== op.previous) && ['running','failed','rolled_back','succeeded'].includes(st.state)) {
+                if (!op.id && id) { op.id = id; remember(); }
+                ingest(st);
+                if (st.state === 'failed' || st.state === 'rolled_back') {
+                    return finish(st.state === 'rolled_back' ? 'Əvvəlki versiya bərpa edildi' : 'Yeniləmə alınmadı', st.message || 'Server əməliyyatı dayandırdı.');
+                }
+                if (st.state === 'succeeded') {
+                    const active = await updateRequest('/api/version?t=' + Date.now());
+                    if (version(active.version) === version(target)) return finish('Yeniləmə tamamlandı', target + ' aktivdir.', true);
+                    progress('Versiya təsdiqlənir',99);
+                }
+            } else if (st.state === 'missing_helper') {
+                return finish('Yeniləyici əlçatan deyil',st.recovery_hint || st.message);
+            }
+        } catch (error) {
+            if ([401,403].includes(error.status)) return finish('Giriş tələb olunur','Sessiyanı yoxlayın. Yeniləmənin nəticəsi hələ təsdiqlənməyib.');
+            lost();
+        }
+        if (Date.now() >= deadline) {
+            progress('Cavab təsdiqlənmədi',0,'waiting');
+            line('Gözləmə vaxtı bitdi. Əməliyyat serverdə davam edə bilər.', 'warn');
+            action.textContent = 'Yenidən yoxla';
+            action.onclick = () => {
+                deadline = Date.now()+120000;
+                action.textContent = 'Gizlət';
+                action.onclick = dismiss;
+                poll();
+            };
+            return;
+        }
+        retry = setTimeout(poll, offline ? 2000 : document.hidden ? 4000 : 1000);
+    }
+    $('.mu-target span').textContent = 'MasterDeploy  ·  ' + target;
+    progress('Vəziyyət yoxlanılır');
+    state.open();
+    tick();
+    clock = setInterval(tick,1000);
+    if (resume) {
+        line('Jurnal bərpa olunur. Yeniləmə sorğusu təkrarlanmayacaq.');
+        return poll();
+    }
+    line(target + ' üçün yeniləmə hazırlanır.');
+    (async () => {
+        try {
+            const old = await getStatus(2200);
+            op.previous = updateIdentity(old);
+            const recent = Date.now() - Date.parse(old.updated_at || old.started_at) < 15 * 60 * 1000;
+            if (old.state === 'running' && recent && version(old.target_version) === version(target)) {
+                op.id = op.previous;
+                op.previous = '';
+                remember();
+                line('Davam edən yeniləməyə qoşuldu.');
+                return poll();
+            }
+        } catch { /* POST provides the authoritative error if the helper is missing. */ }
+        remember();
+        progress('Sorğu göndərilir');
+        line('Sorğu göndərilir…');
+        try {
+            await updateRequest('/api/system/update',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({version:target})},15000);
+            progress('Sorğu qəbul edildi',1);
+            line('Server sorğunu qəbul etdi.','ok');
+        } catch (error) {
+            if (error.status) return finish(classifyUpdateErrorTitle(error.status,error.message),'HTTP ' + error.status + ' · ' + error.message);
+            lost();
+        }
+        poll();
+    })();
+}
+
+function resumePanelUpdate() {
+    if (panelUpdate) return;
+    try {
+        const op = JSON.parse(sessionStorage.getItem(updateResumeKey));
+        if (op && /^v?\d+\.\d+\.\d+$/.test(op.target) && Date.now()-op.start<1800000) showVersionSwitchProgress(op.target,op);
+    } catch {}
 }
 
 // Köhnə funksiyalar — uyğunluq üçün saxlanılır

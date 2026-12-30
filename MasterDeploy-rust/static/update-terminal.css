@@ -1,0 +1,55 @@
+/* Panel update terminal */
+#update-overlay {
+    --mu-accent:#61dcff; --mu-ink:#edf5ff; --mu-dim:#9aacc3;
+    position:fixed; inset:0; margin:auto; padding:0; box-sizing:border-box;
+    width:min(660px,calc(100vw - 32px)); max-width:none; max-height:calc(100dvh - 28px);
+    color:var(--mu-ink); background:#111a27; border:1px solid #33445b; border-radius:16px;
+    box-shadow:0 24px 100px #0009; font:14px/1.5 "Segoe UI",system-ui,sans-serif;
+}
+#update-overlay[open]{display:flex;flex-direction:column}
+#update-overlay::backdrop{background:#050914cc;backdrop-filter:blur(6px)}
+#update-overlay[data-mode="success"]{--mu-accent:#49dfad}
+#update-overlay[data-mode="error"]{--mu-accent:#ff8691}
+#update-overlay[data-mode="waiting"]{--mu-accent:#ffd282}
+#update-overlay :is(header,footer,.mu-brand,.mu-state,.mu-target){display:flex;align-items:center;gap:10px}
+#update-overlay :is(header,footer,.mu-target){justify-content:space-between}
+#update-overlay header{position:static;background:#151f2f;padding:11px 20px;border-bottom:1px solid #2b394b;flex:none}
+#update-overlay h2{font:650 16px/1.35 "Segoe UI",system-ui,sans-serif;color:inherit;margin:0}
+#update-overlay svg{color:#74dfff}
+#update-overlay section{padding:16px 20px 14px}
+#update-overlay .mu-target{color:var(--mu-dim);font-size:13px;font-variant-numeric:tabular-nums}
+#update-overlay .mu-state{margin:8px 0 6px;font-size:16px}
+#update-overlay .mu-state i{flex:none;width:8px;height:8px;border-radius:50%;background:var(--mu-accent)}
+#update-overlay:is([data-mode="running"],[data-mode="waiting"]) i{animation:mu-pulse 1.4s infinite}
+@keyframes mu-pulse{50%{box-shadow:0 0 0 5px #77caff25}}
+#update-overlay b{margin-left:auto;color:var(--mu-accent);font-variant-numeric:tabular-nums;font-size:19px}
+#update-overlay progress{display:block;appearance:none;width:100%;border:none;border-radius:8px;height:6px;overflow:hidden;background:#27344a}
+#update-overlay progress::-webkit-progress-bar{background:#27344a}
+#update-overlay progress::-webkit-progress-value{background:var(--mu-accent);border-radius:8px;transition:width .35s}
+#update-overlay progress::-moz-progress-bar{background:var(--mu-accent)}
+#update-overlay .mu-note{font-size:12px;margin-top:7px;color:var(--mu-dim)}
+#update-overlay .mu-log{height:clamp(135px,31dvh,270px);min-height:64px;margin:0 16px;overflow:auto;scrollbar-width:thin;scrollbar-color:#435371 transparent;border:1px solid #283649;background:#080f19;color:#d2dfef;border-radius:10px;padding:10px 12px;font:13px/1.6 Consolas,monospace}
+#update-overlay .mu-log div{display:flex;align-items:baseline;gap:12px;padding:3px 0}
+#update-overlay .mu-log span{overflow-wrap:anywhere;white-space:pre-wrap}
+#update-overlay .mu-log time{flex:none;color:#8499b3;font-size:12px}
+#update-overlay .mu-log .error{color:#ff939d}
+#update-overlay .mu-log .ok{color:#62e4b5}
+#update-overlay .mu-log .warn{color:#ffd18d}
+#update-overlay footer{padding:14px 18px;flex:none}
+#update-overlay button,.mu-reopen{color:#e7f2ff;background:#1e2c40;border:1px solid #374960;font:600 13px/1.2 "Segoe UI",system-ui,sans-serif;cursor:pointer;border-radius:8px;min-height:36px;padding:7px 13px}
+#update-overlay button:hover,.mu-reopen:hover{filter:brightness(1.18)}
+#update-overlay button:focus-visible,.mu-reopen:focus-visible{outline:2px solid #7cddff;outline-offset:2px}
+#update-overlay .mu-close{padding:0;min-height:32px;width:32px;font-size:20px;font-weight:400;border-color:transparent;background:transparent;color:#bac9df}
+#update-overlay .mu-action{background:var(--mu-accent);color:#071827;border:0}
+.mu-reopen:not([hidden]){display:block;position:fixed;bottom:20px;right:20px;z-index:100001;max-width:85vw;box-shadow:0 6px 22px #0005;border-color:#59ccf7}
+@media(max-width:520px){
+ #update-overlay{width:calc(100vw - 20px);border-radius:12px}
+ #update-overlay :is(header,section,footer){padding:11px 12px}
+ #update-overlay .mu-state{font-size:14px}
+ #update-overlay .mu-log{margin:0 10px;padding:8px;font-size:12px;height:36dvh}
+ #update-overlay .mu-log div{gap:7px}
+ #update-overlay .mu-log time{font-size:11px}
+ #update-overlay footer button{padding:7px 9px}
+}
+@media(max-height:440px){#update-overlay .mu-note{display:none}#update-overlay :is(header,section,footer){padding:5px 12px}}
+@media(prefers-reduced-motion:reduce){#update-overlay .mu-state i{animation:none!important}}

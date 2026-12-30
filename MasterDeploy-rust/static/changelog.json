@@ -1,5 +1,14 @@
 [
   {
+    "version": "v1.0.199",
+    "date": "30.12.2026 21:10",
+    "changes": [
+      "Versiya keçidi təsdiqlənəndə yeniləmə terminalı açılır. Keçən vaxt, mərhələlər üzrə faiz və xətalar göstərilir.",
+      "Bağlantı kəsiləndə terminal yenidən qoşulur. Jurnalı gizlətmək, açmaq və kopyalamaq olur. Tam tarixçə üçün host yeniləyicisi də yenilənməlidir.",
+      "Panel yalnız server uğurlu nəticə qaytaranda və aktiv versiya təsdiqlənəndə 100% göstərir. Terminalı istifadəçi bağlayır."
+    ]
+  },
+  {
     "version": "v1.0.198",
     "date": "30.12.2026 20:43",
     "changes": [

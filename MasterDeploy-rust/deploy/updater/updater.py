@@ -1024,10 +1024,33 @@ def load_status():
     }
 
 
+# Percentages reflect completed milestones, not a timer or a byte estimate.
+UPDATE_STEPS = {
+    "resolving": 3, "inspecting": 8, "pulling": 15, "verifying_image": 43,
+    "compatibility": 48, "backing_up": 53, "checking_backup": 59,
+    "replacing": 65, "snapshot": 70, "creating": 75, "starting": 81,
+    "validating": 87, "checking_db": 94, "done": 100,
+}
+
+
 def save_status(status):
     status["updated_at"] = utc_now()
+    if status.get("operation_id"):
+        step = status["step"]
+        status["progress"] = UPDATE_STEPS.get(step, status.get("progress", 0))
+        status["message"] = mask_text(status.get("message"))
+        events = status.setdefault("events", [])
+        if not events or events[-1]["step"] != step:
+            events.append(dict(at=status["updated_at"], step=step, state=status["state"],
+                               progress=status["progress"], message=status["message"]))
+            del events[:-48]
     atomic_write_json(get_status_path(), status, mode=0o644)
     return status
+
+
+def update_step(status, step, message):
+    status.update(step=step, message=message)
+    save_status(status)
 
 
 def run_cmd(args, timeout=180, check=True):
@@ -1258,7 +1281,7 @@ def expected_mfa_code(path):
         return 204 if ready else 403
 
 
-def validate_rolled_out(base_url, expected_ver, pre_counts, expected_mounts_count, mfa_expected=204):
+def validate_rolled_out(base_url, expected_ver, pre_counts, expected_mounts_count, mfa_expected=204, *, status=None):
     ready = False
     for _ in range(30):
         root_code = http_status(f"{base_url}/")
@@ -1295,6 +1318,8 @@ def validate_rolled_out(base_url, expected_ver, pre_counts, expected_mounts_coun
     if ver_num not in ver_proc.stdout:
         raise RuntimeError(f"Yeni binar versiyası '{ver_num}' təsdiqlənmədi.")
 
+    if status is not None:
+        update_step(status, "checking_db", "Panel cavab verdi. Baza və cədvəllərdəki qeyd sayları yoxlanılır.")
     integrity = run_cmd(
         ["docker", "exec", FIXED_CONTAINER, "sqlite3", "-readonly", "/app/data/masterdeploy.db", "PRAGMA integrity_check;"],
         timeout=20,
@@ -1352,6 +1377,7 @@ def perform_update(version, expected_digest=None):
     global UPDATE_RUNNING
     started = utc_now()
     status = {
+        "operation_id": os.urandom(16).hex(),
         "state": "running",
         "step": "resolving",
         "target_version": version,
@@ -1400,6 +1426,7 @@ def perform_update(version, expected_digest=None):
         save_status(status)
         run_cmd(["docker", "pull", image_ref], timeout=300)
 
+        update_step(status, "verifying_image", "Yüklənmiş imicin bütövlüyü və platforması yoxlanılır.")
         pulled_raw = run_cmd(["docker", "inspect", image_ref], timeout=15).stdout
         pulled_info = json.loads(pulled_raw)[0]
         repo_digests = pulled_info.get("RepoDigests") or []
@@ -1423,6 +1450,7 @@ def perform_update(version, expected_digest=None):
             ["docker", "exec", FIXED_CONTAINER, "sqlite3", "/app/data/masterdeploy.db", f".backup '{backup_container_path}'"],
             timeout=60,
         )
+        update_step(status, "checking_backup", "Ehtiyat nüsxəsinin bütövlüyü yoxlanılır.")
         b_check = run_cmd(
             ["docker", "exec", FIXED_CONTAINER, "sqlite3", "-readonly", backup_container_path, "PRAGMA integrity_check;"],
             timeout=20,
@@ -1438,17 +1466,18 @@ def perform_update(version, expected_digest=None):
         run_cmd(["docker", "cp", f"{FIXED_CONTAINER}:/root/.ssh", str(ssh_dir / "ssh_copy")], timeout=20, check=False)
 
         rollback_name = pick_rollback_name(version)
-        status.update(rollback_container=rollback_name, step="replacing", message=f"{version} konteyneri yaradılır...")
+        status.update(rollback_container=rollback_name, step="replacing", message="Əvvəlki panel dayandırılır. Bağlantı müvəqqəti kəsilə bilər.")
         save_status(status)
 
         stopping = True
         run_cmd(["docker", "stop", "--time", "15", FIXED_CONTAINER], timeout=30)
         run_cmd(["docker", "rename", FIXED_CONTAINER, rollback_name], timeout=15)
         renamed = True
+        update_step(status, "snapshot", "Bərpa üçün bazanın son nüsxəsi saxlanılır.")
         snapshot = frozen_snapshot()
         mfa_expected = expected_mfa_code(snapshot)
         status["recovery_snapshot"] = str(snapshot)
-        save_status(status)
+        update_step(status, "creating", f"{version} konteyneri yaradılır.")
 
         run_cmd(create_args, timeout=30)
         for net_name, net_ip in extra_networks:
@@ -1462,12 +1491,13 @@ def perform_update(version, expected_digest=None):
         if ssh_copy.is_dir():
             run_cmd(["docker", "cp", f"{ssh_copy}/.", f"{FIXED_CONTAINER}:/root/.ssh/"], timeout=20)
 
+        update_step(status, "starting", "Yeni panel başladılır.")
         candidate_started = True
         run_cmd(["docker", "start", FIXED_CONTAINER], timeout=30)
 
         status.update(step="validating", message="Yeni konteyner və DB yoxlanılır...")
         save_status(status)
-        validate_rolled_out(base_url, version, pre_counts, expected_mounts_count, mfa_expected)
+        validate_rolled_out(base_url, version, pre_counts, expected_mounts_count, mfa_expected, status=status)
 
         status.update(
             state="succeeded",
@@ -1479,6 +1509,11 @@ def perform_update(version, expected_digest=None):
     except Exception as exc:
         err_msg = mask_text(exc)
         if stopping and rollback_name:
+            # A journal write failure must never prevent restoration.
+            try:
+                update_step(status, "rolling_back", f"Əvvəlki versiya bərpa olunur. Səbəb — {err_msg}")
+            except OSError:
+                pass
             try:
                 if renamed:
                     if snapshot is not None:
