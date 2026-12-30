@@ -2831,8 +2831,11 @@ body:has(.main-content > :is(#tab-applications,#tab-app-details).active) .sideba
 #tab-app-details #gateway-panel[open]{padding:0}
 #tab-app-details #gateway-panel[open]>summary{border-bottom:1px solid var(--line)}
 #tab-app-details #gateway-panel>div{padding:10px 12px 12px!important}
-.plugin-card:has(.md-public){flex-wrap:wrap}
-.plugin-card>div:has(>.md-public){flex:1 0 100%;min-width:0}
+.plugin-card:not(.gw-prov-card):has(.md-public){flex-wrap:wrap}
+.plugin-card:not(.gw-prov-card)>div:has(>.md-public){flex:1 0 100%;min-width:0}
+#plugins-list .gw-prov-card {flex-wrap:nowrap; width:100%; min-width:0}
+#plugins-list .gw-prov-card > * {flex:0 0 auto;min-width:0;max-width:100%;box-sizing:border-box}
+#plugins-list .gw-prov-card > div:has(>.md-public){width:100%}
 .md-public,#gateway-panel{
  --gw-line:var(--line,#394350);--gw-area:var(--raised,#232d39);
  --gw-fg:var(--ink,var(--text-primary));--gw-hint:var(--muted,var(--text-secondary));
@@ -4737,3 +4740,15 @@ html.md-restoring-tab #tab-dashboard { display: none !important; }
     #subtab-settings .sv2 .sv-nav button[aria-controls] svg {display:none!important}
     body:has(#tab-app-details.active) #auth-current-username {display:none}
 }
+
+/* One scroll container regardless of window zoom or legacy modal markup. */
+#plugins-modal .win-body { display:flex!important; flex-direction:column; min-height:0; flex:1 1 0!important; overflow:hidden!important; padding:10px!important; box-sizing:border-box }
+#plugins-modal .win-body > :first-child:not(#plugins-list) { margin-bottom:8px!important; flex:none }
+#plugins-modal #plugins-list { max-height:none!important; min-height:0; flex:1 1 0; overflow:auto; padding:0 5px 10px; gap:8px!important; box-sizing:border-box }
+#plugins-list .gw-prov-login { display:flex; flex-wrap:wrap; gap:7px; align-items:center }
+#plugins-list .gw-prov-login a { display:inline-flex; align-items:center }
+#plugins-list [aria-busy=true]::before, #plugins-list .gw-loading::before {
+ content:""; display:inline-block; vertical-align:middle; margin-right:7px; width:12px; height:12px; border:2px solid currentColor; border-right-color:transparent; border-radius:50%; animation:md-gw-spin .8s linear infinite }
+@keyframes md-gw-spin { to { transform:rotate(360deg) } }
+#plugins-list button[aria-busy=true] { opacity:1; cursor:progress; color:#68dbff }
+#plugins-list .gw-prov-msg { overflow-wrap:anywhere }

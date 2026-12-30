@@ -22,6 +22,9 @@ pub fn router() -> Router<AppState> {
 
 pub fn settings_router() -> Router<AppState> {
     Router::new()
+        .route("/github-profiles",get(crate::github::profiles).post(crate::github::add))
+        .route("/github-profiles/:id",axum::routing::delete(crate::github::remove))
+        .route("/github-profiles/:id/repos",get(crate::github::repos))
         .route("/github-token", get(get_github_token).post(save_github_token).delete(delete_github_token))
         .route("/background-services", get(get_background_services_settings).post(save_background_services_settings))
         .route("/background-services/clean-now", post(trigger_clean_now))

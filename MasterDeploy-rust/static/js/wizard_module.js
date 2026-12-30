@@ -610,70 +610,127 @@ function validateWizPort() {
 }
 
 
-let wizGithubReposCache = [];
-
-async function loadWizGithubRepos(forceRefresh = false) {
-    const repoSelect = document.getElementById('wiz-repo-select');
-    if (!repoSelect) return;
-
-    if (!forceRefresh && wizGithubReposCache && wizGithubReposCache.length > 0) {
-        populateWizRepoDropdown(wizGithubReposCache);
-        return;
+let githubRequest = 0;
+const ghBase = '/api/settings/github-profiles';
+async function ghRequest(path, options = {}) {
+    const response = await fetch(ghBase + path, {cache:'no-store', ...options});
+    if (!response.ok) {
+        const msg = await response.text();
+        throw Error(msg.startsWith('<') ? 'GitHub sorğusu alınmadı' : msg.slice(0,160));
     }
-
-    repoSelect.innerHTML = '<option value="">GitHub repozitoriyaları yüklənir...</option>';
-
+    return response.json();
+}
+async function loadWizGithubRepos(forceRefresh = false, preferred = '') {
+    const list = document.getElementById('wiz-repo-select');
+    if (!list) return;
+    let profiles = document.getElementById('wiz-gh-profile');
+    if (!profiles) {
+        list.parentElement.insertAdjacentHTML('beforebegin', `
+          <div style="display:grid;gap:6px">
+            <label for="wiz-gh-profile">GitHub profili</label>
+            <div style="display:flex;gap:6px;flex-wrap:wrap">
+              <select id="wiz-gh-profile" style="min-width:0;flex:1;background:var(--bg-dark);color:inherit;padding:6px;border:1px solid var(--card-border);border-radius:6px"></select>
+              <button class="btn btn-secondary btn-xs" type="button" id="wiz-gh-new">+ Profil</button>
+              <button class="btn btn-secondary btn-xs" type="button" id="wiz-gh-remove" hidden>Sil</button>
+            </div>
+            <div id="wiz-gh-fields" hidden>
+              <input aria-label="Profil adı" placeholder="Profil adı (istəyə bağlı)" maxlength="50">
+              <input aria-label="GitHub tokeni" type="password" autocomplete="new-password" placeholder="GitHub tokeni">
+              <button type="button" class="btn btn-primary btn-xs">Yoxla və əlavə et</button>
+              <div role="alert"></div>
+            </div>
+            <small role="status" id="wiz-gh-note"></small>
+          </div>`);
+        profiles = document.getElementById('wiz-gh-profile');
+        const fields = document.getElementById('wiz-gh-fields');
+        const [label,token] = fields.querySelectorAll('input');
+        const reset = id => {
+            document.getElementById('wiz-app-repo').value = '';
+            document.getElementById('wiz-app-branch').value = 'main';
+            wizSelectedRepo = null;
+            loadWizGithubRepos(true,id);
+        };
+        profiles.onchange = () => reset(profiles.value);
+        document.getElementById('wiz-gh-new').onclick = () => {
+            fields.hidden = !fields.hidden;
+            token.value = '';
+            fields.querySelector('[role=alert]').textContent = '';
+            if (!fields.hidden) label.focus();
+        };
+        fields.querySelector('button').onclick = async function(){
+            const msg = fields.querySelector('[role=alert]');
+            if (!window.isSecureContext) { msg.textContent='HTTPS və ya lokal paneldən istifadə edin.'; return; }
+            this.disabled = true;
+            msg.textContent = 'GitHub yoxlanır…';
+            try {
+                const body = JSON.stringify({label:label.value,token:token.value});
+                token.value = '';
+                const p = await ghRequest('',{method:'POST',headers:{'Content-Type':'application/json'},body});
+                fields.hidden = true;
+                label.value = '';
+                reset(p.id);
+            } catch(e) { msg.textContent=e.message; }
+            finally { this.disabled = false; }
+        };
+        document.getElementById('wiz-gh-remove').onclick = async function(){
+            if (!confirm('Seçilmiş GitHub profili silinsin?')) return;
+            try {
+                await ghRequest('/'+encodeURIComponent(profiles.value),{method:'DELETE'});
+                profiles.value = '';
+                reset('default');
+            } catch(e){ document.getElementById('wiz-gh-note').textContent=e.message; }
+        };
+    }
+    const seq = ++githubRequest;
+    const note = document.getElementById('wiz-gh-note');
+    const remove = document.getElementById('wiz-gh-remove');
+    const wanted = preferred || profiles.value || 'default';
+    note.textContent = 'Profillər yüklənir…';
+    list.replaceChildren(new Option('Yüklənir…',''));
+    list.disabled = true;
+    remove.hidden = true;
     try {
-        let token = typeof githubToken !== 'undefined' ? githubToken : '';
-        if (!token) {
-            const tokenRes = await fetch('/api/settings/github-token');
-            if (tokenRes.ok) {
-                const tokenData = await tokenRes.json();
-                if (tokenData.configured) {
-                    repoSelect.innerHTML = `<option value="">Token serverdə qorunur (${tokenData.masked_token || '***'}). Aşağıda URL daxil edin.</option>`;
-                    return;
-                }
-            }
-        }
-
-        if (!token) {
-            repoSelect.innerHTML = '<option value="">GitHub Token tapılmadı (Açarlar və Tokenlər bölməsindən əlavə edin)</option>';
+        const rows = await ghRequest('');
+        if (seq !== githubRequest) return;
+        rows.sort((a,b)=>Number(b.id==='default')-Number(a.id==='default'));
+        profiles.replaceChildren(...rows.map(p=>new Option(p.label+' · '+p.mask,p.id)));
+        if (rows.some(p=>p.id===wanted)) profiles.value = wanted;
+        if (!rows.length) {
+            profiles.add(new Option('Profil yoxdur',''));
+            note.textContent='Profil əlavə edin və ya açıq repo URL-i yazın.';
+            list.replaceChildren(new Option('Əl ilə URL daxil edin',''));
             return;
         }
-
-        const res = await fetch('https://api.github.com/user/repos?per_page=100&sort=updated', {
-            headers: { 'Authorization': `token ${token}` }
-        });
-
-        if (res.ok) {
-            wizGithubReposCache = await res.json();
-            populateWizRepoDropdown(wizGithubReposCache);
-        } else {
-            repoSelect.innerHTML = '<option value="">❌ Repozitoriyaları almaq olmadı (Token icazələrini yoxlayın)</option>';
+        const id = profiles.value;
+        remove.hidden = id==='default';
+        const url = document.getElementById('wiz-app-repo').value.trim().replace(/\.git$/,'');
+        const first = new Option('Repo seçin','');
+        list.replaceChildren(first);
+        const seen = new Set();
+        for (let page=1;;page++) {
+            note.textContent='Repolar yüklənir… '+seen.size;
+            const items = await ghRequest('/'+encodeURIComponent(id)+'/repos?page='+page);
+            if (seq !== githubRequest) return;
+            for (const repo of items) {
+                if (seen.has(repo.full_name)) continue;
+                seen.add(repo.full_name);
+                const base='https://github.com/'+repo.full_name;
+                const opt=new Option((repo.private?'🔒 ':'')+repo.full_name,base+'.git');
+                opt.dataset.name=repo.full_name.split('/')[1];
+                opt.dataset.branch=repo.default_branch||'main';
+                list.add(opt);
+                if (url===base && !list.value) opt.selected=true;
+            }
+            list.disabled=!seen.size;
+            if (items.length<100) break;
         }
-    } catch (e) {
-        repoSelect.innerHTML = `<option value="">❌ Bağlantı xətası: ${e.message}</option>`;
+        first.textContent=seen.size?'Repo seçin ('+seen.size+')':'Repo tapılmadı';
+        note.textContent=seen.size?'':'Tokenin Repository access icazəsini yoxlayın.';
+    } catch(e) {
+        if (seq!==githubRequest) return;
+        note.textContent=e.message;
+        if (list.disabled) list.replaceChildren(new Option('URL-i əl ilə daxil edin',''));
     }
-}
-
-function populateWizRepoDropdown(repos) {
-    const repoSelect = document.getElementById('wiz-repo-select');
-    if (!repoSelect) return;
-
-    if (!Array.isArray(repos) || repos.length === 0) {
-        repoSelect.innerHTML = '<option value="">Heç bir repozitoriya tapılmadı</option>';
-        return;
-    }
-
-    const currentUrl = document.getElementById('wiz-app-repo')?.value || '';
-
-    repoSelect.innerHTML = `<option value="">-- GitHub Repozitoriyasını Seçin (${repos.length} Repo) --</option>` +
-        repos.map(r => {
-            const cloneUrl = r.clone_url || `https://github.com/${r.full_name}.git`;
-            const isSelected = currentUrl && (currentUrl === cloneUrl || currentUrl.includes(r.full_name));
-            const icon = r.private ? '🔒' : '🌐';
-            return `<option value="${cloneUrl}" data-name="${r.name}" data-branch="${r.default_branch || 'main'}" ${isSelected ? 'selected' : ''}>${icon} ${r.full_name}</option>`;
-        }).join('');
 }
 
 function handleWizRepoSelectChange(selectEl) {
@@ -988,6 +1045,7 @@ async function handleWizardDeploy(event) {
             privileged: privileged,
             memory_limit: memoryLimit || null,
             cpu_limit: cpuLimit ? parseFloat(cpuLimit) : null,
+            github_profile: deployType === 'git' ? document.getElementById('wiz-gh-profile')?.value || null : null,
             deploy_type: deployType,
             registry_image: deployType === 'image' ? registryImage : null,
         };

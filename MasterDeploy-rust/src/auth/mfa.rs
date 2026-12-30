@@ -194,3 +194,52 @@ pub(super) async fn issue(
     tx.commit().await.map_err(fault)?;
     Ok(true)
 }
+
+#[derive(serde::Deserialize)]
+pub(crate) struct KeyConfirmation {
+    password: String,
+    #[serde(default)]
+    code: String,
+}
+
+pub(crate) async fn export_key(
+    State(s): State<AppState>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    headers: HeaderMap,
+    Json(input): Json<KeyConfirmation>,
+) -> Result<impl IntoResponse, Error> {
+    let origin = headers.get("origin").and_then(|h| h.to_str().ok())
+        .and_then(|v| reqwest::Url::parse(v).ok());
+    if !origin.is_some_and(|url| url.scheme()=="https" ||
+        (url.scheme()=="http" && matches!(url.host_str(),Some("localhost"|"127.0.0.1"|"[::1]")))) {
+        return Err(err(StatusCode::FORBIDDEN,"HTTPS və ya lokal panel tələb olunur."));
+    }
+    let denied = || err(StatusCode::FORBIDDEN, "Parolu və aktivdirsə, yeni 2FA kodunu yoxlayın.");
+    let token = extract_token_from_cookie(&headers).or_else(|| extract_token_from_bearer(&headers)).ok_or_else(denied)?;
+    let session = hash_token(&token);
+    let (uid, hash): (String,String) = sqlx::query_as(
+        "SELECT u.id,u.password_hash FROM users u JOIN sessions s ON s.username=u.username WHERE s.token_hash=? AND datetime(s.created_at,'+7 days')>datetime('now')")
+        .bind(&session).fetch_optional(&s.db).await.map_err(fault)?.ok_or_else(denied)?;
+    let limit = format!("key-export:{uid}");
+    s.auth_config.check_rate_limit(&limit).await?;
+    s.auth_config.record_failed_attempt(&limit).await;
+    if !verify_password(input.password, hash.clone()).await {return Err(denied());}
+    let mut tx = s.db.begin().await.map_err(fault)?;
+    let secret: Option<Vec<u8>> = sqlx::query_scalar("SELECT secret FROM mfa WHERE uid=?")
+        .bind(&uid).fetch_optional(&mut *tx).await.map_err(fault)?;
+    if let Some(key) = secret {
+        let n=step(&totp(key)?,input.code.trim()).ok_or_else(denied)?;
+        if sqlx::query("UPDATE mfa SET last_step=? WHERE uid=? AND last_step<?")
+            .bind(n).bind(&uid).bind(n).execute(&mut *tx).await.map_err(fault)?.rows_affected()!=1 {
+            return Err(denied());
+        }
+    }
+    let value:String = sqlx::query_scalar(
+        "SELECT k.private_key FROM ssh_keys k WHERE k.id=? AND EXISTS(SELECT 1 FROM users u JOIN sessions s ON s.username=u.username WHERE u.id=? AND u.password_hash=? AND s.token_hash=? AND datetime(s.created_at,'+7 days')>datetime('now'))")
+        .bind(id).bind(uid).bind(hash).bind(session).fetch_optional(&mut *tx).await.map_err(fault)?
+        .ok_or_else(||err(StatusCode::NOT_FOUND,"Açar və ya sessiya tapılmadı."))?;
+    tx.commit().await.map_err(fault)?;
+    s.auth_config.clear_failed_attempts(&limit).await;
+    Ok(([("cache-control","private, no-store"),("x-content-type-options","nosniff"),
+        ("content-type","application/octet-stream")],value))
+}

@@ -495,7 +495,14 @@ def sync():
         on=db.execute("SELECT installed FROM plugins WHERE id='mastergateway'").fetchone()==(1,)
         routes=db.execute('SELECT slug,primary_id,backup_id,health,revision FROM gateway_public ORDER BY slug').fetchall() if on else []
         wanted={i for row in routes for i in row[1:3] if i}
+        local_ports = None
+        if os.environ.get('MD_LOOPBACK_BRIDGE') == '1':
+            import host_bridge
+            local_routes = db.execute('SELECT port,app_id,fallback FROM gateway_routes').fetchall() if on else []
+            wanted.update(i for row in local_routes for i in row[1:] if i)
         apps=targets(db,wanted)
+        if os.environ.get('MD_LOOPBACK_BRIDGE') == '1':
+            local_ports = host_bridge.reconcile(local_routes, apps, remote.SOCKETS)
         check_requests=read_check_requests(db) if on else {}
         secrets={}
         if wanted:
@@ -505,12 +512,15 @@ def sync():
                 except ValueError:apps.pop(ident,None)
     edges=edge_settings()
     funnel_enabled = on and (ROOT/'funnel.enabled').is_file()
+    if funnel_enabled and os.environ.get('MD_GATEWAY_AUTOREPAIR') == '1':
+        import host_bridge
+        host_bridge.recover(run)
     now_mono = time.monotonic()
     if (
         _FUNNEL_CACHE['enabled'] == funnel_enabled
         and _FUNNEL_CACHE['fn_id'] == id(funnel.available)
         and _FUNNEL_CACHE['run_id'] == id(run)
-        and (now_mono - _FUNNEL_CACHE['checked_at']) < 30.0
+        and (now_mono - _FUNNEL_CACHE['checked_at']) < (30.0 if _FUNNEL_CACHE['ports'] else 5.0)
     ):
         ports = dict(_FUNNEL_CACHE['ports'])
     else:
@@ -524,6 +534,9 @@ def sync():
         )
         ports = dict(fresh_ports)
     shared=ports.pop(8443,None)
+    # An explicitly published full-site slot can serve an existing landing link.
+    full_sites = {(a,b):ports[p] for slug,a,b,h,rev in routes for p in (443,10000)
+                  if slug == f'md-funnel-{p}' and p in ports and validate(slug,h,rev)}
     locations=[]
     route_endpoints={}
     for slug,primary,secondary,health,revision in routes:
@@ -631,6 +644,8 @@ def sync():
                 b=authorized_target(b,secrets.get(secondary),revision,'b',configs)
                 if path:
                     configs.append(funnel.path_site(render(host,revision,a,b,auth_upstream=auth_upstream),shared,slug,revision,locations))
+                    if (primary,secondary) in full_sites:
+                        locations.append(funnel.landing_redirect(shared, slug, full_sites[primary,secondary]))
                 elif port:
                     configs.append(funnel.render(render(host,revision,a,b,auth_upstream=auth_upstream),port,edge))
                 else:
@@ -675,7 +690,7 @@ def sync():
     save_state(state_data)
     peer=discover_container_ip(NGINX_CONTAINER)
     atomic(ROOT/'report/nginx-peer', f'{int(time.time())} {peer}')
-    atomic(ROOT/'report/status.json',json.dumps(dict(time=int(time.time()),routes=report,suffix=SUFFIX,funnel={'available':sorted(ports),'shared':shared},probes_enabled=periodic_enabled),ensure_ascii=False))
+    atomic(ROOT/'report/status.json',json.dumps(dict(time=int(time.time()),routes=report,local_ports=local_ports,suffix=SUFFIX,funnel={'available':sorted(ports),'shared':shared},probes_enabled=periodic_enabled),ensure_ascii=False))
 
 if __name__=='__main__':
     for path in remote.SOCKETS.glob('*.sock'):

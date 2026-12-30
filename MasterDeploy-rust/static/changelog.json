@@ -1,5 +1,16 @@
 [
   {
+    "version": "v1.0.198",
+    "date": "30.12.2026 20:43",
+    "changes": [
+      "MasterGateway tam sayt üçün ayrıca HTTPS ünvanı təklif edir. Eyni layihənin əvvəlki giriş linki qorunur.",
+      "Lokal portlar SSH tuneli ilə işləyir. Host köməkçisi və Gateway faylları da yenilənməlidir.",
+      "GitHub profil seçimi və Docker imic adlarının avtomatik uyğunlaşdırılması əlavə edildi.",
+      "Mövcud hesabı olan lokal profildə baza gec qoşulanda quraşdırma əvəzinə gözləmə ekranı açılır. Profil üçün MD_REQUIRE_CONFIGURED=1 aktiv olmalıdır.",
+      "MasterGateway üçün müvəqqəti bağlantı faylları restartdan sonra təmizlənir. Köhnə quraşdırmalarda host köməkçisinin yenilənməsi və Gateway təmiri lazım ola bilər."
+    ]
+  },
+  {
     "version": "v1.0.196",
     "date": "27.12.2026 22:16",
     "changes": [

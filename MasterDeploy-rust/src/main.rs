@@ -1,9 +1,23 @@
+mod startup;
 use masterdeploy_rust::*;
 use std::net::SocketAddr;
 
 #[tokio::main]
 async fn main() {
-    let pool = db::init_db().await.expect("Failed to initialize database");
+    let port: u16 = std::env::var("PORT")
+        .ok()
+        .and_then(|p| p.parse().ok())
+        .unwrap_or(3000);
+    #[cfg(debug_assertions)]
+    let host = if dev::enabled() { [127, 0, 0, 1] } else { [0, 0, 0, 0] };
+    #[cfg(not(debug_assertions))]
+    let host = [0, 0, 0, 0];
+    let addr = SocketAddr::from((host, port));
+    let pool = if std::env::var_os("MD_REQUIRE_CONFIGURED").is_some() {
+        startup::configured_pool(addr).await
+    } else {
+        db::init_db().await.expect("Failed to initialize database")
+    };
     auth::init_auth_tables(&pool).await.expect("Failed to initialize auth tables");
 
     let state = AppState::new(pool.clone());
@@ -55,15 +69,6 @@ async fn main() {
     tokio::spawn(plugins::wireguard::restore_network());
     let app = create_app(state);
 
-    let port: u16 = std::env::var("PORT")
-        .ok()
-        .and_then(|p| p.parse().ok())
-        .unwrap_or(3000);
-    #[cfg(debug_assertions)]
-    let host = if dev::enabled() { [127, 0, 0, 1] } else { [0, 0, 0, 0] };
-    #[cfg(not(debug_assertions))]
-    let host = [0, 0, 0, 0];
-    let addr = SocketAddr::from((host, port));
     println!("🛸 DeployMaster server running at http://{}", addr);
     
     let listener = tokio::net::TcpListener::bind(addr).await.unwrap();

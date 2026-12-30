@@ -38,6 +38,9 @@ async function showProjectLinks(id) {
     previous?.close();previous?.remove();
     const dialog=document.createElement('dialog');
     dialog.id='md-project-links';
+    dialog.addEventListener('close',()=>{
+        if (currentAppDetailsId===id && document.getElementById('gateway-panel')?.open) refreshGateways();
+    },{once:true});
     dialog.setAttribute('aria-labelledby','md-project-title');
     dialog.style.cssText='margin:auto;width:min(490px,94vw);max-height:86vh;overflow:auto;padding:22px;background:var(--card-bg,#171e29);color:var(--text-primary,#eee);border:1px solid var(--card-border,#394456);border-radius:16px;box-shadow:0 18px 90px #0009';
     dialog.innerHTML='<style>#md-project-links::backdrop{background:#050a14b8}#md-project-links a{color:var(--accent-color,#39dbee);overflow-wrap:anywhere}#md-project-links section{padding:14px 0;border-top:1px solid var(--card-border,#394456)}#md-project-links p{font-size:14px;margin:10px 0;line-height:1.5}#md-project-links button{margin:8px 6px 0 0}</style><div style="display:flex;justify-content:space-between;align-items:center"><h3 id="md-project-title">Layihə linki</h3><button class="btn btn-secondary" type="button" aria-label="Bağla">✕</button></div><p role="status">Yoxlanılır…</p><div data-content></div>';
@@ -58,7 +61,14 @@ async function showProjectLinks(id) {
         if(busy||!dialog.open)return;
         busy=true;clearTimeout(timer);
         try {
-            if(typeof payload==='string') {
+            if(payload?.action) {
+                body.inert=true;
+                message.textContent=payload.action==='pause'?'Yayım dayandırılır…':'Link silinir…';
+                await gatewayRequest('/public/'+encodeURIComponent(payload.slug)+'/manage',{
+                    method:'POST',headers:{'Content-Type':'application/json'},
+                    body:JSON.stringify({primary_id:id,action:payload.action})
+                });
+            } else if(typeof payload==='string') {
                 message.textContent='Yoxlama növbəyə salınır…';
                 await gatewayRequest('/public'+payload,{method:'POST'});
             } else if(payload) {
@@ -67,7 +77,8 @@ async function showProjectLinks(id) {
                 await gatewayRequest('/public',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
             }
             const response=await gatewayRequest('/public',{cache:'no-store'});
-            const {projects,report,routes}=await response.json();
+            const {projects,report,routes:active,paused=[]}=await response.json();
+            const routes=active.concat(paused);
             if(!dialog.open)return;
             body.replaceChildren();
             const label=projects.find(p=>p[0]===id)?.[1];
@@ -76,11 +87,23 @@ async function showProjectLinks(id) {
             const privateRoute=own.find(r=>automaticGateway(r.slug));
             message.textContent=label||'SSH açarını təsdiqləyin və tətbiqin portunu yoxlayın.';
             const live=report && Math.abs(Date.now()/1000-report.time)<90;
-            if(!live){add(body,'p','Gateway statusu köhnəlib. Yenidən yoxlayın.');action(body,'Yenilə',()=>refresh());return;}
+            if(!live)add(body,'p','Gateway statusu köhnəlib. Son vəziyyət təsdiqlənməyib.');
             let pending=false;
             for(const route of own) {
                 const section=add(body,'section','');
-                const state=report.routes?.[route.slug];
+                const remove=()=>action(section,'Linki sil',()=>{
+                    if(confirm('Bu link silinsin? Layihə işləməyə davam edəcək.'))refresh({action:'delete',slug:route.slug});
+                });
+                if(paused.includes(route)){
+                    const awaiting=live && report.routes?.[route.slug]?.active;
+                    add(section,'strong',awaiting?'Dayandırılır…':'Yayım dayandırılıb');
+                    add(section,'p',route.slug);
+                    if(awaiting)pending=true;
+                    else if(label && live)action(section,'Yenidən yayımla',()=>refresh(route),true);
+                    remove();
+                    continue;
+                }
+                const state=live && report.routes?.[route.slug];
                 const url=gatewayAddress(report,route);
                 const reserved=sharedGatewayUrl(report,route.slug);
                 if(reserved && !url)add(section,'p',reserved);
@@ -94,6 +117,8 @@ async function showProjectLinks(id) {
                 if(state?.last_ok_at)add(section,'p','Son uğurlu cavab: '+state.last_ok_at);
                 if(state?.checked_at)add(section,'p','Son əl ilə yoxlama: '+state.checked_at);
                 action(section,'İndi yoxla',()=>refresh('/'+route.slug+'/check'));
+                action(section,'Yayımı dayandır',()=>refresh({action:'pause',slug:route.slug}));
+                remove();
                 if(!state||state.pending||state.check_pending)pending=true;
             }
             function offer(slug,description,button) {
@@ -104,7 +129,7 @@ async function showProjectLinks(id) {
                         refresh({slug,primary_id:id,backup_id:null,health:'/'});
                 },true);
             }
-            if(label && !privateRoute && report.funnel?.shared) {
+            if(live && label && !privateRoute && report.funnel?.shared) {
                 const name=gatewaySlug(label,routes,id).slice(0,15).replace(/-+$/,'');
                 const slug='md-path-'+name+'-'+crypto.randomUUID().slice(0,8);
                 const url=sharedGatewayUrl(report,slug);
@@ -114,22 +139,19 @@ async function showProjectLinks(id) {
                     add(section,'p','IP ünvanı linkdə görünmür. Yalnız etibar etdiyiniz, alt yolda işləyən və kuki tələb etməyən layihələr üçün. Layihələr eyni brauzer yaddaşını paylaşır.');
                     action(section,'Link ver və yayımla',()=>refresh({slug,primary_id:id,backup_id:null,health:'/'}),true);
                 }
-            } else if(label && !privateRoute && report.funnel?.available) {
-                const slot=report.funnel.available.find(p=>!routes.some(r=>r.slug==='md-funnel-'+p));
-                if(slot)offer('md-funnel-'+slot,'Tailscale Funnel ilə ictimai HTTPS. Serverin IP-si linkdə göstərilmir.','IP-ni gizlədən link yarat');
             }
-            if(label && !direct && report.suffix && !report.funnel?.shared){
+            if(live && label && !own.some(r=>r.slug.startsWith('md-funnel-')) && report.funnel?.available) {
+                const slot=report.funnel.available.find(p=>!routes.some(r=>r.slug==='md-funnel-'+p));
+                if(slot)offer('md-funnel-'+slot,'Ayrıca HTTPS portu. Kök yoldan fayl yükləyən saytlar üçün uyğundur. Yalnız etibarlı layihələr üçün istifadə edin, eyni domenin portları kukiləri paylaşır. Əvvəlki giriş linki bu ünvana yönlənəcək.','Tam sayt üçün link yarat');
+            }
+            if(live && label && !direct && report.suffix && !report.suffix.endsWith('.invalid') && !report.funnel?.shared){
                 const slug=gatewaySlug(label,routes,id);
                 offer(slug,'https://'+slug+'.'+report.suffix+'/ — bu ünvanda Gateway IP-si görünür.','Birbaşa link yarat');
             }
-            if(own.length)action(body,'Linkləri idarə et',async()=>{
-                dialog.close();await openAppDetails(id);
-                if(currentAppDetailsId!==id)return;
-                const panel=document.getElementById('gateway-panel');
-                if(panel){panel.open=true;panel.scrollIntoView({block:'center'});}
-            });
+            if(!own.length && !body.querySelector('section') && label && live)
+                add(body,'p','İctimai ünvan hazır deyil. Modullarda Funnel bağlantısını və ya domeni yoxlayın.');
             action(body,'Yenilə',()=>refresh());
-            if(pending)timer=setTimeout(()=>refresh(),4000);
+            if(live && pending)timer=setTimeout(()=>refresh(),4000);
         } catch(e) {
             message.textContent=e.message;
             if(!body.childElementCount)action(body,'Yenilə',()=>refresh());

@@ -91,3 +91,15 @@ server {
     server_name """+dns+';\n    if ($host != '+dns+""") { return 421; }
     location / { return 404; }
 """ + ''.join(locations)+'\n}'
+
+def landing_redirect(shared,slug,full):
+    if not re.fullmatch(r'[a-z0-9-]+[.][a-z0-9-]+[.]ts[.]net:8443', shared):
+        raise ValueError('invalid shared address')
+    dns=shared.split(':')[0]
+    if full not in (dns, dns+':10000') or not re.fullmatch('md-path-[a-z0-9-]{1,24}',slug):
+        raise ValueError('invalid destination')
+    return f"""    location = /p/{slug[8:]}/ {{
+        if ($request_method !~ ^(GET|HEAD)$) {{ return 405; }}
+        add_header Cache-Control no-store;
+        return 307 https://{full}/$is_args$args;
+    }}"""

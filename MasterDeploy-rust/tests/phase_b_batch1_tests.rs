@@ -11,10 +11,7 @@ use masterdeploy_rust::{
     models::Server,
     AppState,
 };
-use sqlx::{
-    sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous},
-    SqlitePool,
-};
+use sqlx::SqlitePool;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use tokio::sync::broadcast;
@@ -26,32 +23,9 @@ async fn setup_full_file_db() -> (SqlitePool, std::path::PathBuf) {
     std::fs::create_dir_all(&dir).unwrap();
     let db_path = dir.join("test.db");
 
-    let opts = SqliteConnectOptions::new()
-        .filename(&db_path)
-        .create_if_missing(true)
-        .journal_mode(SqliteJournalMode::Wal)
-        .synchronous(SqliteSynchronous::Normal)
-        .busy_timeout(std::time::Duration::from_secs(10));
-
-    let pool = SqlitePoolOptions::new()
-        .max_connections(5)
-        .connect_with(opts)
-        .await
-        .unwrap();
-
-    sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+    // Use the same schema as the server, including optional GitHub profiles.
+    let pool = masterdeploy_rust::db::init_db_at(&db_path).await.unwrap();
     auth::init_auth_tables(&pool).await.unwrap();
-    let _ = sqlx::query("ALTER TABLE applications ADD COLUMN tunnel_id TEXT").execute(&pool).await;
-    let _ = sqlx::query("ALTER TABLE applications ADD COLUMN backup_cloudflare_url TEXT").execute(&pool).await;
-    let _ = sqlx::query("ALTER TABLE applications ADD COLUMN backup_tunnel_id TEXT").execute(&pool).await;
-    let _ = sqlx::query("ALTER TABLE applications ADD COLUMN current_deployment_id TEXT").execute(&pool).await;
-    let _ = sqlx::query("ALTER TABLE applications ADD COLUMN deploy_generation INTEGER DEFAULT 0").execute(&pool).await;
-    let _ = sqlx::query("ALTER TABLE applications ADD COLUMN auto_deploy_enabled INTEGER DEFAULT 0").execute(&pool).await;
-    let _ = sqlx::query("ALTER TABLE applications ADD COLUMN auto_deploy_interval INTEGER DEFAULT 15").execute(&pool).await;
-    let _ = sqlx::query("ALTER TABLE applications ADD COLUMN auto_deploy_timeout INTEGER DEFAULT 10").execute(&pool).await;
-    let _ = sqlx::query("ALTER TABLE applications ADD COLUMN last_auto_deploy_check DATETIME").execute(&pool).await;
-    let _ = sqlx::query("ALTER TABLE deployments ADD COLUMN finished_at DATETIME").execute(&pool).await;
-
     (pool, dir)
 }
 

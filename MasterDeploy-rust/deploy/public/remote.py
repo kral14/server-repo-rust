@@ -119,14 +119,17 @@ def reconcile(db, wanted):
     errors.clear()
     resolved = {}
     active = set()
-    rows = db.execute("""SELECT a.id,a.name,a.port,s.ip,s.ssh_user,s.host_key_public,
+    allowed = 'SELECT primary_id FROM gateway_public UNION SELECT backup_id FROM gateway_public'
+    if os.environ.get('MD_LOOPBACK_BRIDGE')=='1':
+        allowed += ' UNION SELECT app_id FROM gateway_routes UNION SELECT fallback FROM gateway_routes'
+    rows = db.execute(f"""SELECT a.id,a.name,a.port,s.ip,s.ssh_user,s.host_key_public,
                         COALESCE(k.private_key,s.ssh_key),a.env_vars
                         FROM applications a JOIN servers s ON s.id=a.server_id
                         LEFT JOIN ssh_keys k ON k.id=s.ssh_key_id
                         WHERE s.ip NOT IN ('local','127.0.0.1','localhost')
                         AND s.host_key_status='trusted' AND s.host_key_public IS NOT NULL
                         AND (s.ssh_key_id IS NULL OR k.id IS NOT NULL)
-                        AND a.id IN (SELECT primary_id FROM gateway_public UNION SELECT backup_id FROM gateway_public)""") if wanted else []
+                        AND a.id IN ({allowed})""") if wanted else []
     for ident,name,port,ip,user,host,key,env in rows:
         if ident not in wanted or not target_ok(name,port): continue
         try:

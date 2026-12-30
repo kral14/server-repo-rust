@@ -859,11 +859,8 @@ pub async fn trigger_deployment_with_queue(
                 let _ = update_logs_helper(&db_clone, &deploy_id, &lock).await;
             }
             
-            let gh_token: Option<(String,)> = sqlx::query_as("SELECT value FROM settings WHERE key = 'github_token'")
-                .fetch_optional(&db_clone)
-                .await
-                .unwrap_or_default();
-            let token_str = gh_token.as_ref().map(|t| t.0.as_str());
+            let gh_token = crate::github::for_app(&db_clone, &app.id).await;
+            let token_str = gh_token.as_deref();
             let repo_clone_url = crate::utils::format_github_repo_url(clean_repo_url, token_str);
 
             let git_cmd = build_git_clone_or_update_cmd(&app.name, &repo_clone_url, &branch);
@@ -1037,9 +1034,9 @@ pub async fn trigger_deployment_with_queue(
         
         let deploy_type = app.deploy_type.clone().unwrap_or_else(|| "git".to_string());
         let image_target = if deploy_type == "image" {
-            app.registry_image.clone().unwrap_or_else(|| format!("{}:latest", app.name))
+            app.registry_image.clone().unwrap_or_else(|| local_image_tag(&app.name))
         } else {
-            format!("{}:latest", app.name)
+            local_image_tag(&app.name)
         };
         let esc_name = crate::utils::shell_escape(&app.name);
         let esc_image = crate::utils::shell_escape(&image_target);
@@ -2157,7 +2154,7 @@ pub fn build_dockerfile_mode_cmd(app_name: &str, df_file: &str, target: Option<&
     let cache_flag = if no_cache { "--no-cache" } else { "" };
     let esc_app_dir = crate::utils::shell_escape(&format!("/data/masterdeploy/apps/{}", app_name));
     let esc_df = crate::utils::shell_escape(df_file);
-    let esc_tag = crate::utils::shell_escape(&format!("{}:latest", app_name));
+    let esc_tag = crate::utils::shell_escape(&local_image_tag(app_name));
 
     format!(
         "cd {app_dir} && ( [ -f {df} ] || cat <<'__MD_DOCKERFILE__' > {df}\nFROM alpine:latest\nRUN apk add --no-cache curl\nCMD [\"sleep\", \"3600\"]\n__MD_DOCKERFILE__\n) && DOCKER_BUILDKIT=0 sudo docker build {target}{cache} -f {df} -t {tag} .",
@@ -2183,7 +2180,7 @@ pub fn build_buildpack_dockerfile_cmd(
     rc: &str,
 ) -> String {
     let esc_app_dir = crate::utils::shell_escape(&format!("/data/masterdeploy/apps/{}", app_name));
-    let esc_tag = crate::utils::shell_escape(&format!("{}:latest", app_name));
+    let esc_tag = crate::utils::shell_escape(&local_image_tag(app_name));
     let cache_flag = if no_cache { "--no-cache" } else { "" };
 
     let format_cmd_directive = |cmd_str: &str| -> String {
@@ -2492,4 +2489,31 @@ fn http_probe_rejects_transport_errors_and_preserves_http_errors() {
     for status in [200, 302, 403, 503] {
         assert_eq!(probe_http_status(true, &status.to_string()), Some(status));
     }
+}
+
+
+// Preserve existing tags for valid lowercase names. Namespace normalized names
+// by their original bytes so Lechek and lechek cannot overwrite one another.
+fn local_image_tag(name: &str) -> String {
+    let slug = name.split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>().join("-").to_ascii_lowercase();
+    let valid = name.split(['.', '_', '-']).all(|part| !part.is_empty())
+        && name.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || b"._-".contains(&c));
+    if valid {
+        return format!("{name}:latest");
+    }
+    let key: String = name.bytes().map(|b| format!("{b:02x}")).collect();
+    format!("md-local/{key}/{slug}:latest")
+}
+
+#[test]
+fn local_image_tag_matches_both_build_modes() {
+    assert_eq!(local_image_tag("web-api_2.0"), "web-api_2.0:latest");
+    let tag = local_image_tag("Lechek");
+    assert!(tag.ends_with("/lechek:latest"));
+    assert_ne!(tag, local_image_tag("lechek"));
+    assert!(local_image_tag("Web..api_").ends_with("/web-api:latest"));
+    assert!(build_dockerfile_mode_cmd("Lechek", "Dockerfile", None, true).contains(&tag));
+    assert!(build_buildpack_dockerfile_cmd("Lechek", 8081, false, "", "", "").contains(&tag));
 }

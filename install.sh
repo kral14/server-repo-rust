@@ -123,6 +123,11 @@ if ! command -v docker >/dev/null 2>&1; then
   systemctl enable --now docker
 fi
 
+# Restore an installed but stopped local engine without restarting healthy workloads.
+if ! docker info >/dev/null 2>&1; then
+  echo "[SETUP] Docker xidməti başladılır..."
+  systemctl enable --now docker
+fi
 # Verify Docker daemon is reachable
 if ! docker info --format '{{.ServerVersion}}' >/dev/null 2>&1; then
   echo "[ERROR] Docker daemon cavab vermir. 'systemctl status docker' yoxlayın."
@@ -149,7 +154,7 @@ ASSETS_SRC="$INSTALL_PATH/MasterDeploy-rust/deploy/public"
 UPDATER_SRC="$INSTALL_PATH/MasterDeploy-rust/deploy/updater"
 
 # Verify all required host assets exist BEFORE touching running services
-REQUIRED_ASSETS=(controller.py funnel.py remote.py site.template include.conf)
+REQUIRED_ASSETS=(controller.py funnel.py remote.py host_bridge.py site.template include.conf)
 for f in "${REQUIRED_ASSETS[@]}"; do
   if [ ! -f "$ASSETS_SRC/$f" ]; then
     echo "[ERROR] Tələb olunan host gateway faylı tapılmadı: $ASSETS_SRC/$f"

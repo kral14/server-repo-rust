@@ -35,6 +35,7 @@ pub fn ssh_keys_router() -> Router<AppState> {
     Router::new()
         .route("/", get(list_ssh_keys).post(create_ssh_key))
         .route("/:key_id", put(update_ssh_key).delete(delete_ssh_key))
+        .route("/:key_id/export", post(crate::auth::mfa::export_key))
         .route("/generate-rsa", post(generate_rsa_keypair))
 }
 
@@ -861,43 +862,37 @@ pub async fn setup_server(
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
         .ok_or((StatusCode::NOT_FOUND, "Server not found".to_string()))?;
 
-    let cmd = "
-        if [ ! -f /swapfile ]; then
-            sudo fallocate -l 2G /swapfile || sudo dd if=/dev/zero of=/swapfile bs=1M count=2048;
-            sudo chmod 600 /swapfile;
-            sudo mkswap /swapfile;
-            sudo swapon /swapfile;
-            grep -q '/swapfile' /etc/fstab || echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab;
-        fi;
-        sudo sysctl vm.swappiness=10;
-        grep -q 'vm.swappiness=10' /etc/sysctl.conf || echo 'vm.swappiness=10' | sudo tee -a /etc/sysctl.conf;
-        if ! command -v docker > /dev/null 2>&1; then 
-            curl -fsSL https://get.docker.com -o get-docker.sh; 
-            sudo sh get-docker.sh; 
-            sudo systemctl enable docker; 
-            sudo systemctl start docker; 
-        fi;
-        if ! command -v git > /dev/null 2>&1; then
-            sudo apt-get update && sudo apt-get install -y git;
-        fi;
-        if ! command -v node > /dev/null 2>&1; then
-            sudo apt-get update && sudo apt-get install -y ca-certificates curl gnupg;
-            sudo mkdir -p /etc/apt/keyrings;
-            curl -fsSL https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key | sudo gpg --dearmor -o /etc/apt/keyrings/nodesource.gpg || true;
-            echo \"deb [signed-by=/etc/apt/keyrings/nodesource.gpg] https://deb.nodesource.com/node_20.x nodistro main\" | sudo tee /etc/apt/sources.list.d/nodesource.list;
-            sudo apt-get update && sudo apt-get install -y nodejs;
-        fi;
-        sudo mkdir -p /data/masterdeploy/apps;
-        sudo chown -R $USER:$USER /data/masterdeploy;
-        echo 'Setup Complete';
-    ";
+    if ssh::is_local_ip(&server.ip) {
+        return Err((StatusCode::BAD_REQUEST, "Yerli panel üçün Setup Assistant istifadə edin.".into()));
+    }
+    let cmd = r#"sudo -n bash -se <<'MD_PREPARE_APP_HOST'
+set -euo pipefail
+command -v apt-get >/dev/null || { echo "Ubuntu/Debian tələb olunur" >&2; exit 1; }
+command -v systemctl >/dev/null || { echo "systemd tələb olunur" >&2; exit 1; }
+packages=()
+command -v git >/dev/null || packages+=(git)
+command -v curl >/dev/null || packages+=(curl ca-certificates)
+command -v docker >/dev/null || packages+=(docker.io)
+if (( ${#packages[@]} )); then
+    apt-get update -qq
+    DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "${packages[@]}"
+fi
+if ! docker info >/dev/null 2>&1; then systemctl enable --now docker; fi
+docker info --format '{{.ServerVersion}}'
+git --version
+curl --version >/dev/null
+mkdir -p /data/masterdeploy/apps
+if [[ -n "${SUDO_USER:-}" && "$SUDO_USER" != root ]]; then
+    chown "$SUDO_USER" /data/masterdeploy/apps
+fi
+MD_PREPARE_APP_HOST"#;
 
     let (code, _out, err) = ssh::execute_server_command(
         &state.db,
         &state.executor,
         &server,
         cmd,
-        std::time::Duration::from_secs(120),
+        std::time::Duration::from_secs(900),
     )
     .await
     .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("Failed to execute setup: {}", e)))?;

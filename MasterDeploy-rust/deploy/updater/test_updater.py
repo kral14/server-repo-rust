@@ -139,6 +139,22 @@ class UpdaterTests(unittest.TestCase):
         self.assertEqual(st["state"], "succeeded")
         self.assertEqual(st["target_version"], "v1.0.192")
 
+    def test_legacy_update_guard(self):
+        with mock.patch.object(updater, "run_cmd") as cmd:
+            for version in ("v1.0.187", "v1.0.188"):
+                code, body = updater.handle_request({"action":"update", "auth":"test-hmac-secret-value-1234", "version":version})
+                self.assertEqual(code, 409)
+                self.assertEqual(body["error"], updater.LEGACY_UPDATE_ERROR)
+            cmd.assert_not_called()
+        def fake(args, **kwargs):
+            if args[1] == "cp":
+                Path(args[-1]).write_bytes(b"/var/run/docker.sock")
+            return mock.Mock(stdout="a"*64)
+        with mock.patch.object(updater,"run_cmd",side_effect=fake) as cmd:
+            with self.assertRaisesRegex(RuntimeError, "host yeniləyicisini"):
+                updater.check_update_protocol("test", {})
+            self.assertEqual([c.args[0][1] for c in cmd.call_args_list], ["create","cp","rm"])
+
     def test_rollback_on_validation_failure(self):
         import sqlite3
         from contextlib import closing
@@ -162,7 +178,7 @@ class UpdaterTests(unittest.TestCase):
             if args[:2] == ["docker", "inspect"] and args[2] == "masterdeploy":
                 m.stdout = json.dumps([info])
             elif args[:2] == ["docker", "inspect"] and "@" in args[2]:
-                m.stdout = json.dumps([{"RepoDigests": [f"{updater.FIXED_IMAGE}@{digest}"], "Os": "linux", "Architecture": "amd64"}])
+                m.stdout = json.dumps([{"RepoDigests": [f"{updater.FIXED_IMAGE}@{digest}"], "Os": "linux", "Architecture": "amd64", "Config": {"Labels": {updater.UPDATER_PROTOCOL_LABEL: "1"}}}])
             elif args[:2] == ["docker", "inspect"] and "before-" in args[2]:
                 m.returncode = 1
             elif "PRAGMA integrity_check;" in args:
@@ -284,6 +300,15 @@ class UpdaterTests(unittest.TestCase):
         self.assertEqual(st["port_conflict_details"], {80: "caddy", 443: "caddy"})
         self.assertFalse(st["checks"]["port_80_free"])
         self.assertFalse(st["checks"]["port_443_free"])
+
+        removed = dict(step="uninstalled", state="not_installed", message="MasterGateway silindi.")
+        with mock.patch.object(updater, "run_cmd", side_effect=fake_caddy_run), mock.patch.object(updater, "load_gateway_status", return_value=removed):
+            result = updater.collect_gateway_status()
+            self.assertEqual(result["runtime_state"], "not_installed")
+            self.assertEqual(result["message"], removed["message"])
+            self.assertEqual(result["port_conflicts"], [80, 443])
+            removed.update(state="failed", step="uninstall_failed")
+            self.assertEqual(updater.collect_gateway_status()["state"], "failed")
 
         # Ready state when funnel enabled, tailscale logged in, funnel active, nginx conf loaded & report fresh
         def fake_ready_run(args, timeout=180, check=True):
@@ -408,11 +433,13 @@ class UpdaterTests(unittest.TestCase):
         calls = []
         assets = self.ctrl / "assets"
         assets.mkdir()
-        for fname in ("controller.py", "funnel.py", "remote.py", "site.template", "include.conf"):
+        for fname in ("controller.py", "funnel.py", "remote.py", "host_bridge.py", "site.template", "include.conf"):
             (assets / fname).write_text("# fixture\n", encoding="utf-8")
 
         def fake_run(args, timeout=180, check=True):
             calls.append(args)
+            if args == ["docker", "exec", "mdhttps", "id", "-g", "nginx"]:
+                return mock.Mock(stdout="101")
             if args[:2] == ["docker", "info"]:
                 return mock.Mock(returncode=0, stdout="27.0.0\n", stderr="")
             if args == ["ss", "-tlnp"]:
@@ -456,8 +483,11 @@ class UpdaterTests(unittest.TestCase):
              mock.patch.object(updater, "run_cmd", side_effect=fake_run), \
              mock.patch.object(updater, "Path", side_effect=remap_path), \
              mock.patch.object(updater, "read_mdpublic_suffix", return_value="example.sslip.io"), \
-             mock.patch.object(updater, "_install_mdpublic_unit"):
+             mock.patch.object(updater, "_install_mdpublic_unit"), mock.patch.object(os, "fchown") as chown, mock.patch.object(os, "fstat", return_value=mock.Mock(st_uid=0)):
             updater.perform_gateway_install("funnel", "example.sslip.io")
+            for folder in ("data/mdhttps", "data/mdhttps/tunnels"):
+                self.assertEqual((fake_root / folder).stat().st_mode & 0o777, 0o710)
+            chown.assert_has_calls([mock.call(mock.ANY, -1, 101)] * 2)
 
         st = updater.load_gateway_status()
         self.assertEqual(st["state"], "provider_login_required", st.get("message"))

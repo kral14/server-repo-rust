@@ -46,6 +46,7 @@ pub fn router() -> Router<AppState> {
         .route("/", get(list).post(add))
         .route("/public",get(public::list).post(public::publish))
         .route("/public/:slug",axum::routing::delete(public::stop))
+        .route("/public/:slug/manage", axum::routing::post(public::manage))
         .route("/public/:slug/check",axum::routing::post(public::check_now))
         .route("/demo", get(demo::status).post(demo::change))
         .route("/:port", axum::routing::delete(remove))
@@ -59,14 +60,25 @@ async fn routes(pool: &SqlitePool) -> Result<Vec<Route>, Error> {
 }
 
 async fn list(State(state): State<AppState>) -> Result<Json<serde_json::Value>, Error> {
-    let listeners = LISTENERS.lock().await;
     require_enabled(&state.db).await?;
+    let report = tokio::fs::read("/run/mdpublic/status.json").await.ok()
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok());
+    let bridge = report.as_ref().filter(|s| s["local_ports"].is_array());
+    let listeners = LISTENERS.lock().await;
     let mut result = Vec::new();
     for route in routes(&state.db).await? {
         let active = listeners
             .get(&route.port)
             .is_some_and(|task| !task.is_finished());
-        result.push(serde_json::json!({"route":route,"listening":active}));
+        let (host, listening) = match bridge {
+            Some(s) => {
+                let fresh = s["time"].as_i64().is_some_and(|ts| (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs() as i64).abs_diff(ts) < 40);
+                let ready = s["local_ports"].as_array().is_some_and(|ports| ports.iter().any(|p| p.as_u64() == Some(route.port as u64)));
+                ("127.0.0.1", fresh && ready)
+            }
+            None => ("127.0.0.2", active),
+        };
+        result.push(serde_json::json!({"route":route,"listening":listening,"host":host}));
     }
     Ok(Json(serde_json::json!(result)))
 }

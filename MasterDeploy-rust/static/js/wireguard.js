@@ -78,9 +78,9 @@ function mountWireGuard(container) {
                 el('#wg-body').hidden=true;
                 const running=status.state==='installing';
                 const missing=status.state==='missing_helper';
-                el('#wg-state').textContent=running?'Quraşdırılır…':missing?'Host yenilənməlidir':status.state==='failed'?'Quraşdırma alınmadı':'Quraşdırılmayıb';
+                el('#wg-state').textContent=running?'Quraşdırılır…':missing?'Host bağlantısı yoxdur':status.state==='failed'?'Quraşdırma alınmadı':'Quraşdırılmayıb';
                 journal.textContent=status.message||'';
-                el('#wg-error').textContent=running?'':status.message||'';
+                el('#wg-error').textContent=running?'':missing?'WireGuard üçün panel hostunda köməkçi xidmət lazımdır. Setup Assistant → VM-də tam quraşdırma.':status.message||'';
                 toggle.hidden=running||missing;
                 setup.hidden=toggle.hidden;
                 toggle.textContent=status.state==='failed'?'Yenidən cəhd et':'Quraşdır';

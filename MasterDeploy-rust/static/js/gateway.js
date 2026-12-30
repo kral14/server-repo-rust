@@ -6,6 +6,51 @@ async function gatewayRequest(path, options) {
     return response;
 }
 
+async function renderProjectUrls(box, appId) {
+    const output = document.createElement('div');
+    output.setAttribute('role','status');
+    output.textContent='HTTPS linkləri yoxlanılır…';
+    box.prepend(output);
+    try {
+        const {routes,paused=[],report} = await (await gatewayRequest('/public',{cache:'no-store'})).json();
+        if (!output.isConnected || currentAppDetailsId !== appId) return;
+        output.replaceChildren();
+        for (const route of [...routes,...paused]) {
+            if (route.primary_id !== appId) continue;
+            const row = document.createElement('div');
+            row.style.cssText='display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px;min-width:0';
+            output.append(row);
+            if (paused.includes(route)) {
+                row.textContent=route.slug+' · Yayım dayandırılıb';
+                continue;
+            }
+            const url=gatewayAddress(report,route);
+            if (url) {
+                const a=document.createElement('a');
+                a.href=url;
+                a.textContent=url;
+                a.style.cssText='color:var(--accent-color);overflow-wrap:anywhere;min-width:0';
+                a.target='_blank';
+                a.rel='noopener noreferrer';
+                const copy=document.createElement('button');
+                copy.type='button';
+                copy.className='btn btn-secondary btn-sm';
+                copy.textContent='Kopyala';
+                copy.onclick=()=>copyGatewayUrl(url,copy);
+                row.append(a,copy);
+            }
+            const status=document.createElement('small');
+            status.textContent=url ? report.routes[route.slug].message || 'HTTPS aktivdir' :
+                (sharedGatewayUrl(report,route.slug) || route.slug)+' · Aktivlik təsdiqlənməyib';
+            status.style.overflowWrap='anywhere';
+            row.append(status);
+        }
+        if (!output.childElementCount) output.textContent='İctimai HTTPS linki yaradılmayıb.';
+    } catch {
+        output.textContent='HTTPS linkləri yüklənmədi. Yenidən yoxlamaq üçün layihə linklərini açın.';
+    }
+}
+
 async function refreshGateways() {
     const appId = currentAppDetailsId;
     const form = document.getElementById('gateway-form');
@@ -23,7 +68,15 @@ async function refreshGateways() {
             if (appId === currentAppDetailsId) message.textContent = 'Modullar bölməsində MasterGateway quraşdırın.';
             return;
         }
-        if (box && currentAppDetailsId===appId && typeof mountPublicGateway==='function') mountPublicGateway(box,appId);
+        if (box && currentAppDetailsId===appId) {
+            const links=document.createElement('button');
+            links.className='btn btn-secondary btn-sm';
+            links.type='button';
+            links.textContent='Layihə linkləri';
+            links.onclick=()=>showProjectLinks(appId);
+            box.replaceChildren(links);
+            renderProjectUrls(box,appId);
+        }
         const [response, routes] = await Promise.all([
             fetch('/api/applications', {cache: 'no-store'}),
             gatewayRequest('').then(res => res.json())
@@ -48,14 +101,14 @@ async function refreshGateways() {
         message.textContent = form.hidden ? 'Boş port yoxdur.' : 'Yerli yönləndirmə · yalnız MasterDeploy kompüterində';
         const list = document.getElementById('gateway-list');
         list.replaceChildren();
-        for (const {route, listening} of routes) {
+        for (const {route, listening, host} of routes) {
             if (route.app_id !== appId) continue;
             const row = document.createElement('div');
             row.style.cssText = 'display:flex;flex-wrap:wrap;align-items:center;gap:12px;margin-top:12px';
             const link = document.createElement('a');
-            link.textContent = '127.0.0.2:' + route.port;
+            link.textContent = (host === '127.0.0.1' ? '127.0.0.1:' : '127.0.0.2:') + route.port;
             link.style.color = 'var(--accent-color)';
-            if (listening && names.has(route.app_id)) {
+            if (listening && names.has(route.app_id) && ['localhost','127.0.0.1','[::1]'].includes(location.hostname)) {
                 link.href = 'http://' + link.textContent + '/';
                 link.target = '_blank';
                 link.rel = 'noopener noreferrer';

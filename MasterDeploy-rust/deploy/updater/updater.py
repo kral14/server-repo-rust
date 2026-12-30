@@ -55,7 +55,7 @@ CAPABILITIES = sorted(ALLOWED_ACTIONS)
 ALLOWED_GATEWAY_MODES = {"funnel", "direct"}
 TAILSCALE_AUTH_URL_RE = re.compile(r"^https://login\.tailscale\.com/[A-Za-z0-9_./?=&-]+$")
 FUNNEL_PORTS = {443: 19443, 8443: 19444, 10000: 19445}
-REQUIRED_GATEWAY_ASSETS = ("controller.py", "funnel.py", "remote.py", "site.template", "include.conf")
+REQUIRED_GATEWAY_ASSETS = ("controller.py", "funnel.py", "remote.py", "host_bridge.py", "site.template", "include.conf")
 ACTIVE_CONF_IN_CONTAINER = "/etc/letsencrypt/public-routes/active.conf"
 INCLUDE_CONF_IN_CONTAINER = "/etc/nginx/conf.d/mdpublic.conf"
 FIXED_NGINX_IMAGE = "nginx:stable-alpine"
@@ -112,6 +112,10 @@ def load_gateway_status():
 
 
 def save_gateway_status(status):
+    if status.get("state") in ("installing", "uninstalling") and status.get("message"):
+        events = status.setdefault("events", [])
+        if not events or events[-1] != status["message"]:
+            events.append(status["message"])
     status["updated_at"] = utc_now()
     atomic_write_json(get_gateway_status_path(), status, mode=0o644)
     return status
@@ -210,7 +214,11 @@ def _discover_container_ip(container, net_name="md-vpn"):
 
 
 def _read_tailscale_status():
-    proc = run_cmd(["docker", "exec", "md-links", "tailscale", "status", "--json"], timeout=8, check=False)
+    try:
+        proc = run_cmd(["docker", "exec", "md-links", "tailscale", "status", "--json"], timeout=8, check=False)
+    except subprocess.TimeoutExpired:
+        # A cold daemon can still be starting. Never mark it ready on timeout.
+        return {}
     if proc.returncode != 0 or not proc.stdout.strip():
         return {}
     try:
@@ -367,12 +375,31 @@ def _detect_mdhttps_has_host_ports():
     return set()
 
 
+def _prepare_gateway_traversal(root):
+    # Workers can traverse these two directories, never list their contents.
+    result = run_cmd(["docker", "exec", "mdhttps", "id", "-g", "nginx"], timeout=10)
+    gid = int(result.stdout.strip())
+    if not 0 < gid < 4294967295:
+        raise RuntimeError("Invalid nginx worker group")
+    for directory in (root, root / "tunnels"):
+        fd = os.open(directory, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY)
+        try:
+            if os.fstat(fd).st_uid != 0:
+                raise RuntimeError("Gateway directory must be owned by root")
+            os.fchown(fd, -1, gid)
+            os.fchmod(fd, 0o710)
+        finally:
+            os.close(fd)
+
+
 def _write_mdpublic_env(resolved_suffix):
     env_path = Path(os.environ.get("MD_PUBLIC_ENV_PATH", "/etc/mdpublic.env"))
     env_path.parent.mkdir(parents=True, exist_ok=True)
     lines = [
         f"MD_PUBLIC_SUFFIX={resolved_suffix}",
         "MD_VPN_NETWORK=md-vpn",
+        "MD_LOOPBACK_BRIDGE=1",
+        "MD_GATEWAY_AUTOREPAIR=1",
     ]
     gw = _discover_network_gateway("md-vpn")
     if gw:
@@ -412,13 +439,13 @@ def _write_mdpublic_env(resolved_suffix):
 
 def collect_gateway_status():
     saved = load_gateway_status()
-    docker_ok = run_cmd(["docker", "info", "--format", "{{.ServerVersion}}"], timeout=8, check=False).returncode == 0
-    md_vpn_ok = run_cmd(["docker", "network", "inspect", "md-vpn"], timeout=8, check=False).returncode == 0
-    mdpublic_svc = run_cmd(["systemctl", "is-active", "mdpublic.service"], timeout=8, check=False).stdout.strip() == "active"
-    mdhttps_state = run_cmd(["docker", "inspect", "--format", "{{.State.Status}}", "mdhttps"], timeout=8, check=False).stdout.strip()
+    docker_ok = run_cmd(["docker", "info", "--format", "{{.ServerVersion}}"], timeout=25, check=False).returncode == 0
+    md_vpn_ok = run_cmd(["docker", "network", "inspect", "md-vpn"], timeout=25, check=False).returncode == 0
+    mdpublic_svc = run_cmd(["systemctl", "is-active", "mdpublic.service"], timeout=25, check=False).stdout.strip() == "active"
+    mdhttps_state = run_cmd(["docker", "inspect", "--format", "{{.State.Status}}", "mdhttps"], timeout=25, check=False).stdout.strip()
     mdhttps_ok = mdhttps_state == "running"
     nginx_mounts_ok, nginx_config_loaded = _check_nginx_config_loaded() if mdhttps_ok else (False, False)
-    md_links_state = run_cmd(["docker", "inspect", "--format", "{{.State.Status}}", "md-links"], timeout=8, check=False).stdout.strip()
+    md_links_state = run_cmd(["docker", "inspect", "--format", "{{.State.Status}}", "md-links"], timeout=25, check=False).stdout.strip()
     md_links_ok = md_links_state == "running"
     report_ok, report_fresh, _report_data = _check_report_fresh()
     funnel_enabled = _is_funnel_enabled()
@@ -430,6 +457,8 @@ def collect_gateway_status():
     funnel_slots = []
     if md_links_ok:
         ts_status = _read_tailscale_status()
+        if not ts_status:
+            raise RuntimeError("Tailscale status unavailable")
         dns = _tailscale_dns_name(ts_status)
         ts_logged_in = bool(dns)
         if ts_logged_in:
@@ -471,7 +500,7 @@ def collect_gateway_status():
         msg = "Tailscale Funnel girişi tələb olunur. Aşağıdakı düymə ilə giriş linkini yaradın."
     elif md_links_ok and funnel_enabled and ts_logged_in and not funnel_active:
         state = "funnel_setup_required"
-        msg = saved.get("message") or "Tailscale qoşuludur, lakin Funnel hələ aktivləşdirilməyib. 'Funnel-i aktivləşdir' düyməsini sıxın."
+        msg = (saved.get("message") if saved.get("step") in ("funnel_setup_required", "funnel_error") else None) or "Tailscale qoşuludur, lakin Funnel hələ aktivləşdirilməyib. 'Funnel-i aktivləşdir' düyməsini sıxın."
     elif mdpublic_svc and mdhttps_ok and nginx_config_loaded and report_ok and report_fresh and not (trusted_proxy_ok and report_mount_ok):
         state = "failed"
         msg = "Gateway ilə panel arasında etibarlı əlaqə təsdiqlənmədi. Paneli və host helper-i yeniləyin."
@@ -481,6 +510,11 @@ def collect_gateway_status():
     ):
         state = "ready"
         msg = "MasterGateway ictimai HTTPS istifadəyə hazırdır."
+    elif (saved.get("step") == "uninstalled" and saved.get("state") == "not_installed"
+          and docker_ok and not (mdpublic_svc or mdhttps_ok or md_links_ok)):
+        # Occupied ports restrict future direct installs, not completed removals.
+        state = "not_installed"
+        msg = saved.get("message") or "MasterGateway silindi."
     elif conflict_ports and not funnel_enabled:
         holders = ", ".join(f":{p} ({conflicts[p]})" for p in conflict_ports)
         state = "blocked"
@@ -497,6 +531,7 @@ def collect_gateway_status():
         "runtime_state": state,
         "updater_version": UPDATER_VERSION,
         "capabilities": CAPABILITIES,
+        "events": saved.get("events", []),
         "step": saved.get("step", "idle"),
         "mode": saved.get("mode") or ("funnel" if funnel_enabled else None),
         "suffix": suffix,
@@ -504,7 +539,7 @@ def collect_gateway_status():
         "message": msg,
         "port_conflicts": conflict_ports,
         "port_conflict_details": conflicts,
-        "funnel_login_url": saved.get("funnel_login_url") if not ts_logged_in else None,
+        "funnel_login_url": (ts_status.get("AuthURL") or None) if md_links_ok and not ts_logged_in else None,
         "funnel_enable_url": saved.get("funnel_enable_url") if (ts_logged_in and not funnel_active) else None,
         "checks": checks,
         "updated_at": utc_now(),
@@ -582,6 +617,7 @@ def _build_mdhttps_run_args(mode):
         "--name", "mdhttps",
         "--restart", "unless-stopped",
         "--network", "md-vpn",
+        "--tmpfs", "/tmp:rw,nosuid,nodev,noexec,mode=1777,size=16m",
         "-v", "/data/mdhttps:/etc/letsencrypt",
         "-v", f"/data/mdpublic/include.conf:{INCLUDE_CONF_IN_CONTAINER}:ro",
     ]
@@ -620,6 +656,8 @@ def perform_gateway_uninstall():
     try:
         run_cmd(["systemctl", "disable", "--now", "mdpublic.service"], timeout=20, check=False)
         for name in ("md-links", "mdhttps"):
+            status.update(step="removing_" + name, message=name + " konteyneri yoxlanılır və varsa silinir…")
+            save_gateway_status(status)
             if run_cmd(["docker", "inspect", name], timeout=8, check=False).returncode == 0:
                 run_cmd(["docker", "rm", "-f", name], timeout=25, check=False)
 
@@ -790,16 +828,18 @@ def perform_gateway_install(mode, suffix):
                         "--name", "md-links",
                         "--restart", "unless-stopped",
                         "--network", "container:mdhttps",
-                        "--cap-add", "NET_ADMIN",
-                        "--device", "/dev/net/tun:/dev/net/tun",
                         "-v", "/data/md-links:/var/lib/tailscale",
-                        "-e", "TS_STATE_DIR=/var/lib/tailscale",
+                        "--entrypoint", "/usr/local/bin/tailscaled",
                         FIXED_TAILSCALE_IMAGE,
+                        "--tun=userspace-networking", "--statedir=/var/lib/tailscale",
+                        "--state=/var/lib/tailscale/tailscaled.state",
+                        "--socket=/var/run/tailscale/tailscaled.sock",
                     ],
                     timeout=180,
                 )
                 created_containers.append("md-links")
 
+        _prepare_gateway_traversal(Path("/data/mdhttps"))
         _write_mdpublic_env(resolved_suffix)
 
         _install_mdpublic_unit()
@@ -858,35 +898,37 @@ def perform_gateway_install(mode, suffix):
             GATEWAY_RUNNING = False
 
 
-def handle_gateway_funnel_setup():
-    if run_cmd(["docker", "inspect", "md-links"], timeout=8, check=False).returncode != 0:
-        return 409, {"error": "md-links konteyneri mövcud deyil. Əvvəlcə Tailscale Funnel quraşdırılmasını başladın."}
-    res = configure_tailscale_funnel()
+def activate_gateway_funnel():
+    global GATEWAY_RUNNING
     saved = load_gateway_status()
-    if res["ok"]:
-        saved.update(
-            funnel_enable_url=None,
-            message=res["message"],
-        )
+    try:
+        result = configure_tailscale_funnel()
+        state = "ready" if result["ok"] else "funnel_setup_required"
+        saved.update(state=state, runtime_state=state, step=state, funnel_login_url=None,
+                     funnel_enable_url=result.get("enable_url"), message=result["message"])
+    except Exception as exc:
+        saved.update(state="failed", runtime_state="failed", step="funnel_error",
+                     message="Funnel aktivləşmə xətası: " + type(exc).__name__)
+    finally:
+        try:
+            save_gateway_status(saved)
+        finally:
+            with STATE_LOCK:
+                GATEWAY_RUNNING = False
+
+
+def handle_gateway_funnel_setup():
+    global GATEWAY_RUNNING
+    with STATE_LOCK:
+        if GATEWAY_RUNNING or UPDATE_RUNNING or WG_RUNNING:
+            return 409, {"error":"Başqa əməliyyat davam edir."}
+        saved = load_gateway_status()
+        saved.update(state="installing", runtime_state="installing", step="funnel_setup",
+                     message="Funnel aktivləşdirilir…", events=[])
         save_gateway_status(saved)
-        st = collect_gateway_status()
-        return 200, st
-    if res.get("enable_url"):
-        saved.update(
-            state="funnel_setup_required",
-            runtime_state="funnel_setup_required",
-            step="funnel_setup_required",
-            funnel_enable_url=res["enable_url"],
-            message=res["message"],
-        )
-        save_gateway_status(saved)
-        return 200, {
-            "state": "funnel_setup_required",
-            "runtime_state": "funnel_setup_required",
-            "funnel_enable_url": res["enable_url"],
-            "message": res["message"],
-        }
-    return 502, {"error": res["message"]}
+        GATEWAY_RUNNING = True
+    threading.Thread(target=activate_gateway_funnel, daemon=True).start()
+    return 202, {"state":"installing", "message":saved["message"]}
 
 
 def handle_gateway_funnel_login():
@@ -894,39 +936,13 @@ def handle_gateway_funnel_login():
         return 409, {"error": "md-links konteyneri mövcud deyil. Əvvəlcə Tailscale Funnel quraşdırılmasını başladın."}
     ts_status = _read_tailscale_status()
     if _tailscale_dns_name(ts_status):
-        res = configure_tailscale_funnel()
-        saved = load_gateway_status()
-        if res["ok"]:
-            saved.update(funnel_login_url=None, funnel_enable_url=None, message=res["message"])
-            save_gateway_status(saved)
-            st = collect_gateway_status()
-            return 200, {
-                "state": st["state"],
-                "auth_url": None,
-                "funnel_enable_url": None,
-                "funnel_slots": res["slots"],
-                "message": res["message"],
-            }
-        saved.update(
-            state="funnel_setup_required",
-            step="funnel_setup_required",
-            funnel_login_url=None,
-            funnel_enable_url=res.get("enable_url"),
-            message=res["message"],
-        )
-        save_gateway_status(saved)
-        return 200, {
-            "state": "funnel_setup_required",
-            "auth_url": None,
-            "funnel_enable_url": res.get("enable_url"),
-            "message": res["message"],
-        }
+        return 200, {"state": "funnel_setup_required", "message": "Giriş təsdiqləndi. Funnel statusu yoxlanılır."}
 
     existing_url = ts_status.get("AuthURL")
     auth_url = existing_url if isinstance(existing_url, str) and TAILSCALE_AUTH_URL_RE.fullmatch(existing_url) else None
     if not auth_url:
         proc = run_cmd(
-            ["docker", "exec", "md-links", "tailscale", "up", "--timeout=6s", "--qr=false", "--accept-routes=false"],
+            ["docker", "exec", "md-links", "tailscale", "up", "--timeout=4s", "--qr=false", "--accept-routes=false"],
             timeout=12,
             check=False,
         )
@@ -1299,6 +1315,39 @@ def pick_rollback_name(version):
     return f"{base}-{int(time.time())}"
 
 
+UPDATER_PROTOCOL_LABEL = "io.masterdeploy.host-updater"
+LEGACY_UPDATE_ERROR = ("Bu versiya təhlükəsiz host yeniləyicisini dəstəkləmir. "
+                       "Cari panel saxlanıldı. Uyğun versiya seçin.")
+
+def check_update_protocol(image_ref, metadata):
+    labels = (metadata.get("Config") or {}).get("Labels") or {}
+    protocol = labels.get(UPDATER_PROTOCOL_LABEL)
+    if protocol is not None:
+        if protocol != "1":
+            raise RuntimeError("Host yeniləmə protokolu uyğun deyil. Cari panel saxlanıldı.")
+        return
+    # Older releases have no label. Inspect their binary without starting it.
+    cid = run_cmd(["docker", "create", "--network", "none", image_ref], timeout=30).stdout.strip()
+    if not re.fullmatch(r"[0-9a-f]{64}", cid):
+        raise RuntimeError("Versiya uyğunluğu yoxlanmadı.")
+    try:
+        with tempfile.TemporaryDirectory(prefix="md_protocol_") as tmp:
+            binary = Path(tmp) / "panel"
+            run_cmd(["docker", "cp", cid + ":/usr/local/bin/masterdeploy-rust", str(binary)], timeout=30)
+            if binary.is_symlink() or not binary.is_file() or binary.stat().st_size > 128 * 1024**2:
+                raise RuntimeError("Panel faylı yoxlanmadı.")
+            with binary.open("rb") as stream:
+                marker = b"/run/mdupdate/control.sock"
+                tail = b""
+                for chunk in iter(lambda: stream.read(262144), b""):
+                    if marker in tail + chunk:
+                        return
+                    tail = chunk[-len(marker):]
+            raise RuntimeError(LEGACY_UPDATE_ERROR)
+    finally:
+        run_cmd(["docker", "rm", "-v", cid], timeout=30)
+
+
 def perform_update(version, expected_digest=None):
     global UPDATE_RUNNING
     started = utc_now()
@@ -1359,6 +1408,10 @@ def perform_update(version, expected_digest=None):
         arch = f"{pulled_info.get('Os')}/{pulled_info.get('Architecture')}"
         if arch != "linux/amd64":
             raise RuntimeError(f"Uyğunsuz arxitektura: {arch}")
+
+        status.update(step="compatibility", message="Panelin host yeniləyicisi ilə uyğunluğu yoxlanılır…")
+        save_status(status)
+        check_update_protocol(image_ref, pulled_info)
 
         status.update(step="backing_up", message="SQLite backup yaradılır və yoxlanılır...")
         save_status(status)
@@ -1549,6 +1602,45 @@ def install_wireguard(endpoint):
             WG_RUNNING = False
 
 
+_probe_lock = threading.Lock()
+_probe = None
+
+def gateway_status_response():
+    # Share one Docker probe across callers and stay within the panel's 10s deadline.
+    from concurrent.futures import Future, TimeoutError
+    global _probe
+    saved = load_gateway_status()
+    if GATEWAY_RUNNING and saved.get("state") in ("installing", "uninstalling"):
+        return dict(saved, capabilities=CAPABILITIES, runtime_state=saved["state"])
+    def run(future):
+        try:
+            value = collect_gateway_status()
+            future.completed = time.monotonic()
+            future.set_result(value)
+        except Exception as exc:
+            future.set_exception(exc)
+    revision = saved.get("updated_at") if get_gateway_status_path().exists() else None
+    with _probe_lock:
+        if _probe is None or _probe[0] != revision or time.monotonic() - getattr(_probe[1], "completed", float("inf")) > 4:
+            future = Future()
+            _probe = (revision, future)
+            threading.Thread(target=run, args=(future,), daemon=True).start()
+        else:
+            future = _probe[1]
+    try:
+        result = future.result(timeout=5)
+    except TimeoutError:
+        return dict(state="checking", runtime_state="checking", capabilities=CAPABILITIES,
+                    message="Host xidmətləri yoxlanılır…", events=saved.get("events", []))
+    except Exception as exc:
+        result = dict(state="probe_failed", runtime_state="probe_failed", capabilities=CAPABILITIES,
+                      message="Host statusu alınmadı · " + type(exc).__name__, events=saved.get("events", []))
+    with _probe_lock:
+        if _probe and _probe[1] is future:
+            _probe = None
+    return result
+
+
 def handle_request(payload):
     global UPDATE_RUNNING, GATEWAY_RUNNING, WG_RUNNING, WG_ERROR
     if not isinstance(payload, dict):
@@ -1591,7 +1683,7 @@ def handle_request(payload):
     if action == "gateway_status":
         if not set(payload.keys()).issubset({"action", "auth"}):
             return 400, {"error": "İcazə verilməyən sorğu sahəsi."}
-        return 200, collect_gateway_status()
+        return 200, gateway_status_response()
 
     if action == "gateway_funnel_login":
         if not set(payload.keys()).issubset({"action", "auth"}):
@@ -1688,6 +1780,8 @@ def handle_request(payload):
     if digest is not None and (not isinstance(digest, str) or not DIGEST_RE.fullmatch(digest)):
         return 400, {"error": "Yolverilməz digest formatı (yalnız sha256:...)."}
 
+    if version in ("v1.0.187", "v1.0.188"):
+        return 409, {"error": LEGACY_UPDATE_ERROR}
     with STATE_LOCK:
         if UPDATE_RUNNING or GATEWAY_RUNNING or WG_RUNNING:
             return 409, {"error": "Artıq aktiv yeniləmə və ya host əməliyyatı gedir.", "status": load_status()}
@@ -1714,7 +1808,11 @@ class UpdaterHandler(socketserver.StreamRequestHandler):
         except Exception:
             code, body = 400, {"error": "JSON parse xətası."}
         else:
-            code, body = handle_request(payload)
+            try:
+                code, body = handle_request(payload)
+            except Exception as exc:
+                print("Updater request failed:", type(exc).__name__, flush=True)
+                code, body = 503, {"error": "Host əməliyyatı zamanı xəta: " + type(exc).__name__}
         resp = json.dumps({"http_status": code, "body": body}, ensure_ascii=False) + "\n"
         self.wfile.write(resp.encode("utf-8"))
         self.wfile.flush()

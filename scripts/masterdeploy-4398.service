@@ -1,0 +1,19 @@
+[Unit]
+Description=Verify the local MasterDeploy profile when Ubuntu starts
+After=network.target mdupdate.service mdpublic.service
+Wants=mdupdate.service mdpublic.service
+ConditionPathExists=/data/md4398/masterdeploy.db
+ConditionFileIsExecutable=/usr/local/bin/masterdeploy-4398
+StartLimitIntervalSec=600
+StartLimitBurst=2
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/masterdeploy-4398
+TimeoutStartSec=420
+Restart=on-failure
+RestartSec=15
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

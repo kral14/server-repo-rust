@@ -23,6 +23,7 @@ pub mod servers;
 pub mod ssh;
 pub mod status_probe;
 pub mod system;
+mod github;
 pub mod utils;
 
 #[derive(Clone)]

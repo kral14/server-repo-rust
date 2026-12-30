@@ -13,7 +13,7 @@ use crate::deploy::trigger_deployment_with_queue;
 
 pub fn applications_router() -> Router<AppState> {
     Router::new()
-        .route("/", get(list_applications).post(create_application))
+        .route("/", get(list_applications).post(create_with_profile))
         .route("/autodeploy-list", get(list_autodeploy_applications))
         .route("/check-all-deploy", post(check_all_applications_deploy))
         .route("/:app_id", get(get_application).put(update_application).delete(delete_application))
@@ -96,7 +96,22 @@ pub async fn list_autodeploy_applications(State(state): State<AppState>) -> Resu
     Ok(Json(apps))
 }
 
+#[derive(serde::Deserialize)]
+struct ProfileRequest {
+    github_profile: Option<String>,
+    #[serde(flatten)]
+    input: CreateApplicationInput,
+}
+
+async fn create_with_profile(State(state): State<AppState>, Json(req): Json<ProfileRequest>) -> Result<(StatusCode, Json<Application>), (StatusCode, String)> {
+    create_inner(state, req.input, req.github_profile.filter(|p| p != "default")).await
+}
+
 pub async fn create_application(State(state): State<AppState>, Json(input): Json<CreateApplicationInput>) -> Result<(StatusCode, Json<Application>), (StatusCode, String)> {
+    create_inner(state, input, None).await
+}
+
+async fn create_inner(state: AppState, input: CreateApplicationInput, profile: Option<String>) -> Result<(StatusCode, Json<Application>), (StatusCode, String)> {
     if let Err(err) = crate::utils::validate_application_fields(
         &input.name,
         &input.repo_url,
@@ -123,14 +138,20 @@ pub async fn create_application(State(state): State<AppState>, Json(input): Json
     let auto_interval = input.auto_deploy_interval.unwrap_or(15);
     let auto_timeout = input.auto_deploy_timeout.unwrap_or(10);
     
+    let mut tx = state.db.begin().await.map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR,e.to_string()))?;
+    if let Some(id) = &profile {
+        if sqlx::query_scalar::<_,i64>("SELECT count(*) FROM github_profiles WHERE id=?").bind(id).fetch_one(&mut *tx).await.unwrap_or(0) != 1 {
+            return Err((StatusCode::BAD_REQUEST,"GitHub profili tapılmadı".into()));
+        }
+    }
     sqlx::query(
         "INSERT INTO applications (
             id, name, repo_url, branch, port, server_id, status, env_vars,
             build_pack_type, build_command, run_command, dockerfile_path,
             entrypoint, command, target, work_dir, privileged, memory_limit, cpu_limit,
             deploy_type, registry_image,
-            auto_deploy_enabled, auto_deploy_interval, auto_deploy_timeout
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+            auto_deploy_enabled, auto_deploy_interval, auto_deploy_timeout, github_profile
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
     )
     .bind(&id)
     .bind(&input.name)
@@ -156,10 +177,12 @@ pub async fn create_application(State(state): State<AppState>, Json(input): Json
     .bind(auto_enabled)
     .bind(auto_interval)
     .bind(auto_timeout)
-    .execute(&state.db)
+    .bind(profile)
+    .execute(&mut *tx)
     .await
     .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     
+    tx.commit().await.map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR,e.to_string()))?;
     let app = Application {
         id: id.clone(),
         name: input.name.clone(),
@@ -488,12 +511,8 @@ pub async fn check_application_deploy(
 
         add_activity_log_pro(&state.db, &format!("'{}' layihəsi üçün dərhal Git commit yoxlanılır (Budaq: {}, Timeout: {}s)...", app.name, app.branch, timeout_secs), "info", Some("Auto-Deploy"), Some("manual"), Some(&app.id), None).await;
 
-        let gh_token: Option<(String,)> = sqlx::query_as("SELECT value FROM settings WHERE key = 'github_token'")
-            .fetch_optional(&state.db)
-            .await
-            .unwrap_or_default();
-
-        let token_str = gh_token.as_ref().map(|t| t.0.as_str());
+        let gh_token = crate::github::for_app(&state.db, &app.id).await;
+            let token_str = gh_token.as_deref();
         let final_repo_url = crate::utils::format_github_repo_url(&app.repo_url, token_str);
 
         let mut _git_key_guard: Option<crate::ssh::TempKeyGuard> = None;

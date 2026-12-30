@@ -88,6 +88,7 @@ async function loadServers({manual=false}={}) {
                     </div>
                 </div>
 
+                ${hkStatus === 'local' ? '' : `<button type="button" class="btn btn-secondary btn-sm" onclick="event.stopPropagation();setupServer(this.closest('[data-server-id]').dataset.serverId,this)" title="Uzaq tətbiq serverində Docker, Git və curl yoxlanılır">Serveri hazırla</button>`}
                 <!-- Right Section: 4 Compact Metrics Side by Side in 1 Horizontal Line -->
                 <div id="server-metrics-${s.id}" class="server-metrics-grid" style="display: flex; align-items: center; gap: 0.5rem; flex-grow: 1; justify-content: flex-end; max-width: 750px;">
                     <!-- RAM -->
@@ -858,24 +859,37 @@ async function deleteServer(id, name) {
 }
 
 // Setup (Provision) server
-async function setupServer(id, name) {
-    showToast(`"${name}" serverində avtomatik hazırlıq başladı...`, 'info');
-
+async function setupServer(id, button) {
+    const name = id;
+    if (button.disabled || !window.confirm("Seçilmiş Ubuntu/Debian serverində çatışmayan Docker, Git və curl qurulsun? Docker işə salınacaq. MasterGateway və WireGuard panelin öz hostunda ayrıca qurulur.")) return;
+    button.disabled = true;
+    button.setAttribute('aria-busy','true');
+    button.textContent = 'Hazırlanır…';
+    const dialog = document.createElement('dialog');
+    dialog.style.cssText = 'margin:auto;padding:20px;width:min(520px,90vw);border:1px solid #46536a;border-radius:12px;background:#131c29;color:#e4f3ff';
+    dialog.innerHTML = '<strong>Server hazırlığı</strong><pre role="log" style="white-space:pre-wrap;overflow-wrap:anywhere;max-height:50vh;overflow:auto;padding:12px 0"></pre><button class="btn btn-secondary">Bağla</button>';
+    document.body.append(dialog);
+    dialog.querySelector('button').onclick=()=>dialog.close();
+    dialog.onclose=()=>dialog.remove();
+    dialog.showModal();
+    const log=dialog.querySelector('pre');
+    log.textContent='SSH bağlantısı · Docker, Git və curl yoxlanılır…';
+    const t=Date.now();
+    const timer=setInterval(()=>{button.textContent='Hazırlanır · '+Math.floor((Date.now()-t)/1000)+' s'},1000);
     try {
-        const res = await fetch(`/api/servers/${id}/setup`, { method: 'POST' });
-
-        if (res.ok) {
-            addActivityLog(`Server hazırlandı: ${name}`, 'setup');
-            showInfoCard('✅ Uğurlu', `"${name}" serveri`, 'Docker uğurla quraşdırıldı. Artıq layihə yükləyə bilərsiniz.');
-        } else {
-            const err = await res.text();
-            addActivityLog(`Server hazırlıq uğursuz: ${name}`, 'error');
-            showInfoCard('❌ Xəta', 'Hazırlıq zamanı problem', err);
-        }
-    } catch (e) {
-        console.error("Setup error", e);
-        addActivityLog(`Server hazırlıq xətası: ${name}`, 'error');
-        showInfoCard('❌ Bağlantı Xətası', 'Serverə qoşula bilmədi.', e.message);
+        const res=await fetch('/api/servers/'+encodeURIComponent(id)+'/setup',{method:'POST'});
+        if(!res.ok) throw new Error(await res.text());
+        if(await res.json() !== true) throw new Error('Hazırlıq təsdiqlənmədi.');
+        log.textContent+='\n✓ Docker cavab verir. Git və curl hazırdır.';
+        addActivityLog('Server hazırlandı: '+name,'setup');
+    } catch(e) {
+        log.textContent+='\nXəta · '+e.message;
+        if(!dialog.open) showToast('Server hazırlığı təsdiqlənmədi.', 'error');
+    } finally {
+        clearInterval(timer);
+        button.textContent='Serveri hazırla';
+        button.disabled=false;
+        button.removeAttribute('aria-busy');
     }
 }
 

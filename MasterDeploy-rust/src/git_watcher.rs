@@ -126,7 +126,7 @@ pub async fn git_polling_loop(
         if apps.is_empty() {
             continue;
         }
-        let token_str = cfg_get("github_token");
+
 
         for app in apps {
             if should_skip_autodeploy_status(&app.status) {
@@ -200,6 +200,8 @@ pub async fn git_polling_loop(
                     continue;
                 }
 
+                let selected = crate::github::for_app(&db, &app.id).await;
+                let token_str = selected.as_deref();
                 let final_repo_url = crate::utils::format_github_repo_url(&app.repo_url, token_str);
 
                 let mut _git_key_guard: Option<crate::ssh::TempKeyGuard> = None;

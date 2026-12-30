@@ -193,11 +193,9 @@ async function loadSshKeys() {
             container.innerHTML = '<div class="md-empty-keys" style="padding:1.5rem;text-align:center;color:#64748b;font-size:0.82rem;">Hələ heç bir SSH açarı əlavə edilməyib.</div>';
             return;
         }
-        const markup = keys.map(k => {
-            const fp = k.private_key && k.private_key.length > 20 ? k.private_key.substring(0,8) + '...' + k.private_key.slice(-8) : '-';
-            const ek = (k.private_key||'').replace(/\\/g,'\\\\').replace(/`/g,'\\`').replace(/\$/g,'\\$');
-            const dq = (k.private_key||'').replace(/"/g,'&quot;');
-            
+        const clean = v => String(v ?? '').replace(/[&<>"']/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]);
+        const markup = keys.map(raw => {
+            const k={id:clean(raw.id),name:clean(raw.name),description:clean(raw.description),used_servers:clean(raw.used_servers)};
             const usedInfo = k.used_servers 
                 ? `<span style="font-size:0.68rem;color:#38bdf8;background:rgba(56,189,248,0.1);padding:2px 6px;border-radius:4px;font-weight:600;margin-top:0.25rem;display:inline-block;">🔗 İstifadə olunur: ${k.used_servers}</span>` 
                 : `<span style="font-size:0.68rem;color:#64748b;background:rgba(255,255,255,0.04);padding:2px 6px;border-radius:4px;font-weight:500;margin-top:0.25rem;display:inline-block;">Status: İstifadə olunmur</span>`;
@@ -222,18 +220,22 @@ async function loadSshKeys() {
                 <div class="card-details" style="display:none;flex-direction:column;gap:0.75rem;padding:0.9rem 1.05rem;border-top:1px solid rgba(255,255,255,0.05);background:rgba(0,0,0,0.2);">
                     <div>
                         <div style="font-family:monospace;font-size:0.72rem;color:#38bdf8;padding:0.5rem 0.75rem;background:rgba(56,189,248,0.08);border-radius:6px;border:1px solid rgba(56,189,248,0.2);display:flex;align-items:center;gap:0.4rem;">
-                            <span>🔒</span> <span>Şəxsi açar (Private Key) server daxilində təhlükəsiz qorunur və API-yə ötürülmür.</span>
+                            <span>🔒</span> <span>Şəxsi açar yalnız təsdiqdən sonra verilir.</span>
+                        </div>
+                        <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px">
+                            <button type="button" class="btn btn-secondary btn-sm" data-key-action="copy">Kopyala</button>
+                            <button type="button" class="btn btn-secondary btn-sm" data-key-action="download">.key endir</button>
                         </div>
                     </div>
                     <div style="font-family:monospace;font-size:0.66rem;color:#64748b;">ID: ${k.id}</div>
                     <div style="display:flex;justify-content:space-between;align-items:center;padding-top:0.3rem;gap:0.4rem;flex-wrap:wrap;">
                         <div style="display:flex;gap:0.35rem;">
-                            <button onclick="event.stopPropagation();ktOpenEditSshModal('${k.id}', '${k.name.replace(/'/g, "\\'")}', '${(k.description||'').replace(/'/g, "\\'")}')" style="padding:0.32rem 0.65rem;font-size:0.7rem;font-weight:600;border-radius:6px;border:1px solid rgba(255,255,255,0.08);background:rgba(255,255,255,0.05);color:#f1f5f9;cursor:pointer;display:flex;align-items:center;gap:0.25rem;">
+                            <button data-key-action="edit" style="padding:0.32rem 0.65rem;font-size:0.7rem;font-weight:600;border-radius:6px;border:1px solid rgba(255,255,255,0.08);background:rgba(255,255,255,0.05);color:#f1f5f9;cursor:pointer;display:flex;align-items:center;gap:0.25rem;">
                                 <svg width="11" height="11" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24"><path d="M11 4H4a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 113 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
                                 Redaktə
                             </button>
                         </div>
-                        <button onclick="event.stopPropagation();ktDeleteSshKey('${k.id}')" style="padding:0.32rem 0.65rem;font-size:0.7rem;font-weight:600;border-radius:6px;border:1px solid rgba(255,68,68,0.25);background:rgba(255,68,68,0.08);color:#ff6b6b;cursor:pointer;display:flex;align-items:center;gap:0.25rem;">
+                        <button data-key-action="delete" style="padding:0.32rem 0.65rem;font-size:0.7rem;font-weight:600;border-radius:6px;border:1px solid rgba(255,68,68,0.25);background:rgba(255,68,68,0.08);color:#ff6b6b;cursor:pointer;display:flex;align-items:center;gap:0.25rem;">
                             <svg width="11" height="11" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 01-2-2H8a2 2 0 01-2-2L5 6"/><path d="M10 11v6M14 11v6"/><path d="M9 6V4a1 1 0 011-1h4a1 1 0 011 1v2"/></svg>
                             Sil
                         </button>
@@ -245,6 +247,19 @@ async function loadSshKeys() {
         if (!container.firstElementChild || container._mdRows !== markup ||
             container.firstElementChild !== container._mdFirstRow) {
             container.innerHTML = markup;
+            [...container.children].forEach((card,index)=>{
+                const key=keys[index];
+                for(const button of card.querySelectorAll('[data-key-action]')){
+                    button.onclick=event=>{
+                        event.stopPropagation();
+                        switch(button.dataset.keyAction){
+                            case 'edit': return ktOpenEditSshModal(key.id,key.name,key.description||'');
+                            case 'delete': return ktDeleteSshKey(key.id);
+                            default: return ktExportKey(key,button.dataset.keyAction);
+                        }
+                    };
+                }
+            });
             container._mdRows = markup;
             container._mdFirstRow = container.firstElementChild;
         }
@@ -592,4 +607,55 @@ async function initKeysTokens() {
     await Promise.all([loadSshKeys(), loadLocalSshKey(), loadGithubTokenStatus()]);
     const savedKeysSubTab = sessionStorage.getItem('active_keys_subtab') || 'ssh';
     switchCoolifySubTab(savedKeysSubTab);
+}
+
+function ktExportKey(key, mode) {
+    if (!window.isSecureContext) return ktToast('HTTPS və ya lokal paneldən istifadə edin.', 'error');
+    const copy=mode==='copy';
+    const dialog=document.createElement('dialog');
+    dialog.style.cssText='margin:auto;border:1px solid var(--card-border,#394456);border-radius:14px;background:var(--card-bg,#171e29);color:var(--text-primary,#eee);width:min(420px,92vw);padding:20px;box-shadow:0 0 0 100vmax #0008';
+    dialog.innerHTML=`<form style="display:grid;gap:12px">
+        <strong style="overflow-wrap:anywhere"></strong>
+        <label>Admin parolu<input style="width:100%" name="password" type="password" autocomplete="current-password" required></label>
+        <label>Yeni 2FA kodu (aktivdirsə)<input style="width:100%" name="code" autocomplete="one-time-code" inputmode="numeric" maxlength="6" pattern="[0-9]{6}"></label>
+        <small role="status"></small>
+        <div style="display:flex;gap:8px;justify-content:flex-end"><button class="btn btn-secondary" type="button">Ləğv et</button><button class="btn btn-primary" type="submit"></button></div>
+    </form>`;
+    const form=dialog.querySelector('form'), submit=form.querySelector('[type=submit]'), msg=form.querySelector('small');
+    form.querySelector('strong').textContent='SSH · '+key.name;
+    submit.textContent=copy?'Kopyala':'.key endir';
+    msg.textContent=copy?'Açar mübadilə buferində qala bilər. İstifadədən sonra buferi təmizləyin.':'Faylı təhlükəsiz qovluqda saxlayın.';
+    form.querySelector('[type=button]').onclick=()=>dialog.close();
+    const abort=new AbortController();
+    dialog.onclose=()=>{abort.abort();form.reset();dialog.remove();};
+    form.onsubmit=async event=>{
+        event.preventDefault();
+        if(submit.disabled)return;
+        submit.disabled=true;
+        msg.textContent='Təsdiq yoxlanılır…';
+        try {
+            const body=JSON.stringify({password:form.elements.password.value,code:form.elements.code.value});
+            form.reset();
+            const r=await fetch('/api/ssh-keys/'+encodeURIComponent(key.id)+'/export',{method:'POST',cache:'no-store',headers:{'Content-Type':'application/json'},body,signal:abort.signal});
+            if(!r.ok)throw new Error(r.status===429?'Çox sayda cəhd. Bir az sonra yenidən yoxlayın.':(await r.json().catch(()=>({}))).error||'Təsdiq alınmadı.');
+            if(!r.headers.get('content-type')?.startsWith('application/octet-stream'))throw new Error('Açar alınmadı.');
+            const value=await r.text();
+            if(!dialog.open || !value.trim())return;
+            if(copy) {
+                try {await navigator.clipboard.writeText(value);}
+                catch {throw new Error('Brauzer kopyalamağa icazə vermədi. .key endir seçimini istifadə edin.');}
+            } else {
+                const a=document.createElement('a');
+                a.download=(key.name.replace(/[^a-zA-Z0-9_-]/g,'_').slice(0,80)||'masterdeploy')+'.key';
+                const url=URL.createObjectURL(new Blob([value],{type:'application/octet-stream'}));
+                a.href=url;document.body.append(a);a.click();a.remove();
+                setTimeout(()=>URL.revokeObjectURL(url),10000);
+            }
+            dialog.close();
+            ktToast(copy?'Şəxsi açar kopyalandı.':'Endirmə başladı.','success');
+        } catch(error) {msg.textContent=error.message;}
+        finally {submit.disabled=false;}
+    };
+    document.body.append(dialog);
+    dialog.showModal();
 }

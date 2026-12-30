@@ -2,7 +2,6 @@ use sqlx::{
     sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous},
     SqlitePool,
 };
-use std::fs::File;
 use std::path::Path;
 use std::time::Duration;
 use uuid::Uuid;
@@ -26,14 +25,33 @@ pub async fn init_db() -> Result<SqlitePool, sqlx::Error> {
 }
 
 pub async fn init_db_at(db_path: &Path) -> Result<SqlitePool, sqlx::Error> {
-    // Create db file if it does not exist
-    if !db_path.exists() {
-        File::create(db_path).ok();
-    }
+    open_db(db_path, true).await
+}
 
+// A restored Desktop container may temporarily see an empty mount. Do not
+// run migrations, create a token or overwrite a backup in that filesystem.
+pub async fn open_configured_db() -> Result<SqlitePool, sqlx::Error> {
+    open_db(&database_path(), false).await
+}
+
+async fn open_db(db_path: &Path, allow_setup: bool) -> Result<SqlitePool, sqlx::Error> {
+    if !allow_setup {
+        if !db_path.is_file() {
+            return Err(sqlx::Error::RowNotFound);
+        }
+        // Validate before enabling WAL or applying migrations on any file.
+        let read_only = SqliteConnectOptions::new()
+            .filename(db_path)
+            .read_only(true)
+            .busy_timeout(Duration::from_secs(2));
+        let mut probe = <sqlx::SqliteConnection as sqlx::Connection>::connect_with(&read_only).await?;
+        sqlx::query("SELECT 1 FROM users LIMIT 1")
+            .fetch_one(&mut probe)
+            .await?;
+    }
     let connect_options = SqliteConnectOptions::new()
         .filename(db_path)
-        .create_if_missing(true)
+        .create_if_missing(allow_setup)
         .journal_mode(SqliteJournalMode::Wal)
         .synchronous(SqliteSynchronous::Normal)
         .busy_timeout(Duration::from_secs(30));
@@ -43,6 +61,12 @@ pub async fn init_db_at(db_path: &Path) -> Result<SqlitePool, sqlx::Error> {
         .acquire_timeout(Duration::from_secs(10))
         .connect_with(connect_options)
         .await?;
+
+    if !allow_setup {
+        sqlx::query("SELECT 1 FROM users LIMIT 1")
+            .fetch_one(&pool)
+            .await?;
+    }
 
     // 1. Run sqlx migrations automatically with detailed logging
     println!("[INFO] 🔍 Verilənlər bazası miqrasiyaları yoxlanılır...");
@@ -178,6 +202,10 @@ pub async fn init_db_at(db_path: &Path) -> Result<SqlitePool, sqlx::Error> {
     .await;
 
     // 3. Auto-Deploy ağıllı idarəetmə sütunlarının təhlükəsiz əlavə olunması
+    sqlx::query("CREATE TABLE IF NOT EXISTS github_profiles(id TEXT PRIMARY KEY,label TEXT NOT NULL,token TEXT NOT NULL UNIQUE)").execute(&pool).await?;
+    if sqlx::query_scalar::<_,i64>("SELECT count(*) FROM pragma_table_info('applications') WHERE name='github_profile'").fetch_one(&pool).await? == 0 {
+        sqlx::query("ALTER TABLE applications ADD COLUMN github_profile TEXT REFERENCES github_profiles(id)").execute(&pool).await?;
+    }
     let _ = sqlx::query("ALTER TABLE applications ADD COLUMN auto_deploy_enabled INTEGER DEFAULT 0").execute(&pool).await;
     let _ = sqlx::query("ALTER TABLE applications ADD COLUMN auto_deploy_interval INTEGER DEFAULT 15").execute(&pool).await;
     let _ = sqlx::query("ALTER TABLE applications ADD COLUMN auto_deploy_timeout INTEGER DEFAULT 10").execute(&pool).await;

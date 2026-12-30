@@ -38,6 +38,7 @@ fn valid(p: &Publication) -> bool {
 }
 pub async fn init(pool: &sqlx::SqlitePool) -> Result<(), Error> {
     sqlx::query("CREATE TABLE IF NOT EXISTS gateway_public(slug TEXT PRIMARY KEY,primary_id TEXT NOT NULL,backup_id TEXT,health TEXT NOT NULL,revision TEXT NOT NULL)").execute(pool).await.map_err(db_error)?;
+    sqlx::query("CREATE TABLE IF NOT EXISTS gateway_paused(slug TEXT PRIMARY KEY,primary_id TEXT NOT NULL,backup_id TEXT,health TEXT NOT NULL)").execute(pool).await.map_err(db_error)?;
     sqlx::query("CREATE TABLE IF NOT EXISTS gateway_public_checks(slug TEXT PRIMARY KEY,requested_at INTEGER NOT NULL)").execute(pool).await.map_err(db_error)?;
     Ok(())
 }
@@ -67,12 +68,14 @@ pub async fn list(State(s): State<AppState>) -> Result<Json<Value>, Error> {
     .fetch_all(&s.db)
     .await
     .map_err(db_error)?;
+    let paused = sqlx::query_as::<_, Publication>("SELECT slug,primary_id,backup_id,health FROM gateway_paused ORDER BY slug")
+        .fetch_all(&s.db).await.map_err(db_error)?;
     let report = tokio::fs::read("/run/mdpublic/status.json")
         .await
         .ok()
         .and_then(|d| serde_json::from_slice::<Value>(&d).ok());
     Ok(Json(
-        json!({"projects":projects,"routes":entries,"report":report}),
+        json!({"projects":projects,"routes":entries,"paused":paused,"report":report}),
     ))
 }
 pub async fn publish(
@@ -92,13 +95,45 @@ pub async fn publish(
             "Ünvanı, yoxlama yolunu və layihələri yoxlayın.",
         ));
     }
-    let result=sqlx::query("INSERT INTO gateway_public VALUES(?,?,?,?,?) ON CONFLICT(slug) DO UPDATE SET backup_id=excluded.backup_id, health=excluded.health, revision=excluded.revision WHERE gateway_public.primary_id=excluded.primary_id")
- .bind(p.slug).bind(p.primary_id).bind(p.backup_id).bind(p.health).bind(uuid::Uuid::new_v4().to_string()).execute(&s.db).await.map_err(db_error)?;
+    let mut tx = s.db.begin().await.map_err(db_error)?;
+    sqlx::query("DELETE FROM gateway_paused WHERE slug=? AND primary_id=?")
+        .bind(&p.slug).bind(&p.primary_id).execute(&mut *tx).await.map_err(db_error)?;
+    let result=sqlx::query("INSERT INTO gateway_public SELECT ?,?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM gateway_paused WHERE slug=?) ON CONFLICT(slug) DO UPDATE SET backup_id=excluded.backup_id, health=excluded.health, revision=excluded.revision WHERE gateway_public.primary_id=excluded.primary_id")
+ .bind(&p.slug).bind(p.primary_id).bind(p.backup_id).bind(p.health).bind(uuid::Uuid::new_v4().to_string()).bind(&p.slug).execute(&mut *tx).await.map_err(db_error)?;
     if result.rows_affected() == 0 {
         return Err((StatusCode::CONFLICT, "Ünvan başqa layihəyə aiddir."));
     }
+    tx.commit().await.map_err(db_error)?;
     Ok(StatusCode::ACCEPTED)
 }
+
+#[derive(Deserialize)]
+pub struct LinkChange {
+    primary_id: String,
+    action: String,
+}
+
+pub async fn manage(State(s): State<AppState>, Path(slug): Path<String>, Json(change): Json<LinkChange>) -> Result<StatusCode, Error> {
+    require_enabled(&s.db).await?;
+    let mut tx = s.db.begin().await.map_err(db_error)?;
+    let query = match change.action.as_str() {
+        "pause" => "INSERT INTO gateway_paused SELECT slug,primary_id,backup_id,health FROM gateway_public WHERE slug=? AND primary_id=?",
+        "delete" => "DELETE FROM gateway_paused WHERE slug=? AND primary_id=?",
+        _ => return Err((StatusCode::BAD_REQUEST, "Əməliyyat düzgün deyil.")),
+    };
+    let paused = sqlx::query(query).bind(&slug).bind(&change.primary_id)
+        .execute(&mut *tx).await.map_err(db_error)?.rows_affected();
+    let active = sqlx::query("DELETE FROM gateway_public WHERE slug=? AND primary_id=?")
+        .bind(&slug).bind(&change.primary_id).execute(&mut *tx).await.map_err(db_error)?.rows_affected();
+    if paused + active == 0 {
+        return Err((StatusCode::NOT_FOUND, "Layihənin linki tapılmadı."));
+    }
+    sqlx::query("DELETE FROM gateway_public_checks WHERE slug=?")
+        .bind(&slug).execute(&mut *tx).await.map_err(db_error)?;
+    tx.commit().await.map_err(db_error)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 pub async fn stop(
     State(s): State<AppState>,
     Path(slug): Path<String>,
@@ -261,6 +296,15 @@ async fn public_check_now_is_project_scoped_and_monotonic() {
             .unwrap();
     assert!(second_ts > first_ts);
 
+    let change = |id: &str, action: &str| manage(State(state.clone()), Path("app-a".into()),
+        Json(LinkChange { primary_id: id.into(), action: action.into() }));
+    assert_eq!(change("p2", "pause").await.unwrap_err().0, StatusCode::NOT_FOUND);
+    change("p1","pause").await.unwrap();
+    assert_eq!(sqlx::query_scalar::<_,i64>("SELECT COUNT(*) FROM gateway_public WHERE slug='app-a'").fetch_one(&pool).await.unwrap(),0);
+    assert_eq!(change("p2","delete").await.unwrap_err().0,StatusCode::NOT_FOUND);
+    change("p1","delete").await.unwrap();
+    sqlx::query("INSERT INTO gateway_public VALUES('app-a','p1',NULL,'/','rev-b')").execute(&pool).await.unwrap();
+    check_now(State(state.clone()), Path("app-a".into())).await.unwrap();
     let del = stop(State(state), Path("app-a".into())).await.unwrap();
     assert_eq!(del, StatusCode::NO_CONTENT);
     let left: i64 =
