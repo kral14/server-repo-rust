@@ -147,7 +147,7 @@ function populateActivityProjectFilter(logs) {
     const sel = document.getElementById('activity-project-filter');
     if (!sel) return;
 
-    const currentVal = sel.value || activityLogsState.projectFilter || 'all';
+    const currentVal = activityLogsState.projectFilter || sel.value || 'all';
     const projectNames = new Set();
 
     // 1. API-dən bütün qeydiyyatda olan layihələri əlavə et
@@ -158,7 +158,7 @@ function populateActivityProjectFilter(logs) {
     } else if (!window._isFetchingApps) {
         window._isFetchingApps = true;
         fetch('/api/applications').then(r => r.json()).then(apps => {
-            window._cachedAppList = apps || [];
+            window._cachedAppList = Array.isArray(apps) ? apps : [];
             window._isFetchingApps = false;
             populateActivityProjectFilter(activityLogsState.allLogs);
         }).catch(() => { window._isFetchingApps = false; });
@@ -184,18 +184,12 @@ function populateActivityProjectFilter(logs) {
     });
 
     const sortedNames = Array.from(projectNames).sort();
-    let optionsHtml = '<option value="all">🚀 Bütün Layihələr</option>';
-    sortedNames.forEach(pName => {
-        optionsHtml += `<option value="${escapeHtml(pName)}">📦 ${escapeHtml(pName)}</option>`;
-    });
-
-    // Əgər dəyişiklik varsa DOM-u yenilə
-    if (sel.options.length !== sortedNames.length + 1) {
-        sel.innerHTML = optionsHtml;
-        if (currentVal && (currentVal === 'all' || projectNames.has(currentVal))) {
-            sel.value = currentVal;
-        }
+    if (currentVal !== 'all' && !projectNames.has(currentVal)) sortedNames.push(currentVal);
+    if (sel.options.length !== sortedNames.length + 1 ||
+        sortedNames.some((name, i) => sel.options[i + 1].value !== name)) {
+        sel.replaceChildren(sel.options[0], ...sortedNames.map(name => new Option(name, name)));
     }
+    sel.value = currentVal;
 }
 
 function handleActivitySearch() {
@@ -513,14 +507,14 @@ async function clearActivityLogs() {
     const isDateFiltered = activityLogsState.dateFilter && activityLogsState.dateFilter !== 'all';
     let deleteUrl = '/api/activity-logs';
 
-    if (isDateFiltered) {
-        const choice = confirm(`Yalnız seçilmiş günün (${activityLogsState.dateFilter}) loqlarını silmək istəyirsiniz?\n\n'OK' - Yalnız bu günü sil\n'Cancel' - İmtina et`);
-        if (!choice) return;
-        deleteUrl = `/api/activity-logs?date=${encodeURIComponent(activityLogsState.dateFilter)}`;
-    } else {
-        const choice = confirm("Bütün 1 aylıq fəaliyyət loqlarını silmək istədiyinizdən əminsiniz?\n\nBu əməliyyat geri qaytarıla bilməz!");
-        if (!choice) return;
-    }
+    const date = activityLogsState.dateFilter;
+    if (!await showConfirmModal({
+        title: 'Fəaliyyət loqlarını sil',
+        message: isDateFiltered ? `Yalnız ${date} tarixinə aid loqlar silinsin?` : 'Son 30 günün bütün fəaliyyət loqları silinsin?',
+        warning: 'Bu əməliyyatı geri qaytarmaq mümkün deyil.',
+        type: 'danger', confirmText: 'Sil'
+    })) return;
+    if (isDateFiltered) deleteUrl += '?date=' + encodeURIComponent(date);
 
     try {
         const res = await fetch(deleteUrl, { method: 'DELETE' });

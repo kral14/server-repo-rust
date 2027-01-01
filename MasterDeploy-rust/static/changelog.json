@@ -1,5 +1,15 @@
 [
   {
+    "version": "v1.0.202",
+    "date": "01.01.2027 19:50",
+    "changes": [
+      "MasterGateway yeni versiyanı ayrıca yoxlayır. Uğursuz yığım və ya baza xətası zamanı əvvəlki işlək versiya qorunur. Keçid üçün Gateway xidmətinin də bu versiyaya uyğun olması lazımdır.",
+      "Layihə silinərkən terminal nəticəni gözləyir və açıq qalır. Xəta baş verərsə silməni təkrarlamaq olur.",
+      "Layihə yaradarkən Docker və GitHub mənbələrinin seçimi, portların yoxlanması və yığım parametrləri yenilənib.",
+      "SSH açarını fayldan seçmək və ya pəncərəyə sürükləmək olur. Layihə linkləri və təsdiq pəncərələri yenilənib."
+    ]
+  },
+  {
     "version": "v1.0.201",
     "date": "30.12.2026 22:21",
     "changes": [

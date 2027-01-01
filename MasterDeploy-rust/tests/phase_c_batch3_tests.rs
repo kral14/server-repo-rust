@@ -236,6 +236,8 @@ impl CommandExecutor for QueueMockDeployExecutor {
             let mut l = logs.lock().await;
             if command.contains("docker inspect") && command.contains(".State.Running") {
                 l.push_str("running|true|0|\n");
+            } else if command.contains("curl -s -o /dev/null -w '%{http_code}'") {
+                l.push_str("200\n");
             } else if command.contains("docker inspect") && command.contains("SHA:") {
                 l.push_str("Tapılmadı\n");
             } else if command.contains("[2/5]") {
@@ -483,12 +485,12 @@ async fn test_c3_1_global_and_per_server_concurrency_limits() {
     assert_eq!(queue.tracked_count().await, 0);
 
     for dep_id in [&d_a1.id, &d_a2.id, &d_b1.id, &d_b2.id, &d_c1.id] {
-        let st: (String,) = sqlx::query_as("SELECT status FROM deployments WHERE id = ?")
+        let st: (String, Option<String>, String) = sqlx::query_as("SELECT status, CAST(finished_at AS TEXT), logs FROM deployments WHERE id = ?")
             .bind(dep_id)
             .fetch_one(&pool)
             .await
             .unwrap();
-        assert_eq!(st.0, "success", "deploy {} should reach success", dep_id);
+        assert_eq!(st.0, "success", "deploy {} should reach success (finished_at={:?}, logs={})", dep_id, st.1, st.2);
     }
 
     let _ = std::fs::remove_dir_all(&dir);
@@ -875,7 +877,7 @@ async fn test_c3_7_delete_app_and_server_cancel_queued_and_active_deploys() {
         )
         .await
         .unwrap();
-    assert_eq!(del_app.status(), StatusCode::OK);
+    assert_eq!(del_app.status(), StatusCode::ACCEPTED);
 
     // Delete srv-2 while app-3 is active -> cancels active worker & evicts srv-2 record
     let del_srv = app
@@ -1419,7 +1421,7 @@ async fn test_c3_13_post_commit_before_worker_deletion_race_zero_ssh_and_zero_le
         )
         .await
         .unwrap();
-    assert_eq!(del_app.status(), StatusCode::OK);
+    assert_eq!(del_app.status(), StatusCode::ACCEPTED);
 
     exec.hold_post_commit.store(false, Ordering::SeqCst);
     exec.post_commit_release_notify.notify_waiters();

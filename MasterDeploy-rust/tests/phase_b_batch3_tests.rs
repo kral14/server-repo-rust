@@ -113,6 +113,7 @@ struct RollbackScenarioExecutor {
     inspect_old_output: String,
     crash_guard_state_output: AsyncMutex<String>,
     run_new_ok: bool,
+    candidate_starts_ok: bool,
     rollback_ok: bool,
     rollback_started: Option<Arc<Notify>>,
     rollback_proceed: Option<Arc<Notify>>,
@@ -135,6 +136,7 @@ impl RollbackScenarioExecutor {
             inspect_old_output: inspect_old_output.to_string(),
             crash_guard_state_output: AsyncMutex::new(crash_guard_state_output.to_string()),
             run_new_ok,
+            candidate_starts_ok: false,
             rollback_ok,
             rollback_started: None,
             rollback_proceed: None,
@@ -176,6 +178,14 @@ impl CommandExecutor for RollbackScenarioExecutor {
             logs.lock().await.push_str("===PORT_OK===\n");
             return Ok(true);
         }
+        if command.contains("docker port ") && command.contains("-cand-") {
+            logs.lock().await.push_str("41009\n");
+            return Ok(true);
+        }
+        if command.contains("docker inspect --format '{{.State.Status}}|{{.State.Running}}|{{.State.ExitCode}}'") && command.contains("-cand-") {
+            logs.lock().await.push_str("running|true|0\n");
+            return Ok(true);
+        }
         if command.contains("docker inspect --type container --format 'SHA:") {
             assert!(!command.contains(".RepoDigests"), "RepoDigests is not a container field");
             logs.lock().await.push_str(&format!("{}\n", self.inspect_old_output));
@@ -184,6 +194,10 @@ impl CommandExecutor for RollbackScenarioExecutor {
         if command.contains("{{.State.Status}}|{{.State.Running}}") {
             let out = self.crash_guard_state_output.lock().await.clone();
             logs.lock().await.push_str(&format!("{}\n", out));
+            return Ok(true);
+        }
+        if command.contains("curl -s -o /dev/null -w '%{http_code}'") {
+            logs.lock().await.push_str("200\n");
             return Ok(true);
         }
         if command.contains("docker run -d") && command.contains("sha256:old_working") {
@@ -196,6 +210,9 @@ impl CommandExecutor for RollbackScenarioExecutor {
             return Ok(self.rollback_ok);
         }
         if command.contains("docker run -d") {
+            if self.candidate_starts_ok && command.contains("-cand-") {
+                return Ok(true);
+            }
             let is_succeed_override = {
                 let set = self.succeed_deploy_ids.lock().await;
                 !set.is_empty() && !deploy_id.is_empty() && !set.contains(deploy_id)
@@ -379,7 +396,7 @@ async fn test_b3_2_dockerfile_directive_injection_and_build_run_commands() {
     let rollback_exec = Arc::new(RollbackScenarioExecutor::new("Tapılmadı", "running|true|0|", true, true));
     sqlx::query(
         "INSERT INTO applications (id, name, repo_url, branch, port, server_id, status, build_pack_type, build_command, run_command, env_vars, deploy_type)
-         VALUES ('app-legit-bc', 'app-legit-bc', 'https://github.com/org/repo.git', 'main', 3202, 'srv-local', 'stopped', 'nodejs', 'npm ci && npm run build -- \"prod\"', 'node dist/index.js --port $PORT', 'APP_ENV=prod\\nNEXT_LINE=fake', 'git')"
+         VALUES ('app-legit-bc', 'app-legit-bc', 'https://github.com/org/repo.git', 'main', 3202, 'srv-local', 'stopped', 'buildpack', 'npm ci && npm run build -- \"prod\"', 'node dist/index.js --port $PORT', 'APP_ENV=prod\\nNEXT_LINE=fake', 'git')"
     )
     .execute(&pool)
     .await
@@ -412,6 +429,16 @@ async fn test_b3_2_dockerfile_directive_injection_and_build_run_commands() {
     assert!(
         build_cmd.contains("__MD_DOCKERFILE__"),
         "Dockerfile creation must use quoted heredoc <<'__MD_DOCKERFILE__': {}",
+        build_cmd
+    );
+    assert!(
+        !build_cmd.contains("sleep 3600"),
+        "Generated Dockerfile must NEVER fall back to sleep 3600: {}",
+        build_cmd
+    );
+    assert!(
+        !build_cmd.contains("NEXT_LINE=fake"),
+        "Runtime ENV must NOT be baked into generated Dockerfile layers: {}",
         build_cmd
     );
 
@@ -545,6 +572,7 @@ async fn test_b3_5_stale_worker_rollback_cannot_overwrite_newer_deploy() {
         false, // run_new fails -> enters run-failure rollback branch
         true,
     );
+    exec.candidate_starts_ok = true;
     exec.rollback_started = Some(started.clone());
     exec.rollback_proceed = Some(proceed.clone());
     let exec = Arc::new(exec);
@@ -833,7 +861,8 @@ fn test_b3_8_linux_isolated_execution_fake_git_docker_and_postgres_env_file() {
         ("py_custom", "touch requirements.txt app.py", "pip install -r requirements.txt --no-deps", "gunicorn app:app", "CMD [\"sh\", \"-c\", \"gunicorn app:app\"]"),
         ("go_default", "touch go.mod", "", "", "CMD [\"./main\"]"),
         ("rust_custom", "printf '[package]\nname=\"demo\"\n' > Cargo.toml", "cargo build --release -j 2", "target/release/demo", "cp 'target/release/demo' ./app_bin"),
-        ("fallback", "true", "", "", "FROM alpine:latest"),
+        // Pure root static site uses nginx:stable-alpine (never sleep 3600 fallback!)
+        ("static_root", "printf '<h1>ok</h1>' > index.html", "", "", "FROM nginx:stable-alpine"),
     ];
 
     let sandbox_path = format!("/tmp/md_linux_e2e_{}", run_id);
@@ -891,8 +920,16 @@ chmod +x "$SANDBOX/bin/git"
 cat > "$SANDBOX/bin/docker" <<EOF
 #!/bin/sh
 echo "DOCKER_ARGS: \$*" >> "$SANDBOX/logs/docker.log"
-if [ "\${{1:-}}" = "build" ] && [ -f Dockerfile ]; then
-    cp Dockerfile "$SANDBOX/logs/last_dockerfile_\${{MD_CASE:-unknown}}"
+if [ "\${{1:-}}" = "build" ]; then
+    DF_FILE="Dockerfile"
+    prev=""
+    for a in "\$@"; do
+        if [ "\$prev" = "-f" ]; then DF_FILE="\$a"; fi
+        prev="\$a"
+    done
+    if [ -f "\$DF_FILE" ]; then
+        cp "\$DF_FILE" "$SANDBOX/logs/last_dockerfile_\${{MD_CASE:-unknown}}"
+    fi
 fi
 if [ "\${{1:-}}" = "run" ]; then
     prev=""
@@ -933,6 +970,21 @@ export PATH="$SANDBOX/bin:$PATH"
             expected_pat = masterdeploy_rust::utils::shell_escape(expected_df_substr),
         ));
     }
+
+    // Unknown repo MUST fail (no sleep 3600 fallback, no fake Dockerfile created!)
+    let unknown_raw = deploy::build_buildpack_dockerfile_cmd("app_unknown_fail", 4040, false, env_inst, "", "");
+    let unknown_patched = unknown_raw.replace("/data/masterdeploy/apps", &format!("{}/apps", sandbox_path));
+    script.push_str(&format!(
+        "mkdir -p \"$SANDBOX/apps/app_unknown_fail\"\n\
+         set +e\n\
+         UNK_OUT=$(sh -c {quoted_unk} 2>&1)\n\
+         UNK_RC=$?\n\
+         set -e\n\
+         test \"$UNK_RC\" -ne 0\n\
+         echo \"$UNK_OUT\" | grep -q 'Qurucu seçilməlidir'\n\
+         ! test -f \"$SANDBOX/apps/app_unknown_fail/Dockerfile\"\n",
+        quoted_unk = masterdeploy_rust::utils::shell_escape(&unknown_patched),
+    ));
 
     // Postgres install (success path): password read from heredoc stdin, passed via env-file (0600), not in docker CLI args, cleaned up
     script.push_str(&format!(

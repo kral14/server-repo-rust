@@ -79,6 +79,10 @@ UPDATE_RUNNING = False
 GATEWAY_RUNNING = False
 
 
+def _split_edge():
+    return Path("/data/mdpublic/split-edge").is_file()
+
+
 def _is_funnel_enabled():
     try:
         return Path("/data/mdpublic/funnel.enabled").is_file()
@@ -453,9 +457,15 @@ def collect_gateway_status():
     mdhttps_ip = _discover_container_ip("mdhttps", "md-vpn") if mdhttps_ok else ""
     report_mount_ok, trusted_proxy_ok = _check_masterdeploy_gateway_wiring(mdhttps_ip)
 
+    zone = _report_data.get("cloudflare_zone") if report_ok and report_fresh else None
+    split = _split_edge()
+    transport = "md-edge.socket" if split else "caddy"
+    cloud = bool(zone and Path("/data/mdhttps/public-routes/md-zone.sock").is_socket()
+                 and run_cmd(["systemctl","is-active",transport], timeout=8, check=False).stdout.strip()=="active")
+    ts_status = {}
     ts_logged_in = False
     funnel_slots = []
-    if md_links_ok:
+    if md_links_ok and not cloud and not split:
         ts_status = _read_tailscale_status()
         if not ts_status:
             raise RuntimeError("Tailscale status unavailable")
@@ -484,6 +494,8 @@ def collect_gateway_status():
         "port_443_free": 443 not in conflicts,
         "tailscale_logged_in": ts_logged_in,
         "funnel_active": funnel_active,
+        "cloudflare_origin": cloud,
+        "split_edge": split,
     }
 
     if GATEWAY_RUNNING and saved.get("state") == "uninstalling":
@@ -495,10 +507,16 @@ def collect_gateway_status():
     elif saved.get("state") == "failed" and (saved.get("step") == "uninstall_failed" or not (mdpublic_svc and mdhttps_ok and nginx_config_loaded)):
         state = "failed"
         msg = saved.get("message") or "Quraşdırma uğursuz oldu."
-    elif md_links_ok and funnel_enabled and not ts_logged_in:
+    elif cloud and mdpublic_svc and mdhttps_ok and nginx_config_loaded and trusted_proxy_ok and report_mount_ok:
+        state = "ready"
+        msg = f"Cloudflare · *.{zone} üçün Gateway hazırdır. Domeni layihədən yayımlayın."
+    elif split:
+        state = "failed"
+        msg = "Ayrı Gateway bağlantısını, tuneli və daxili marşrut xidmətini yoxlayın."
+    elif not cloud and md_links_ok and funnel_enabled and not ts_logged_in:
         state = "provider_login_required"
         msg = "Tailscale Funnel girişi tələb olunur. Aşağıdakı düymə ilə giriş linkini yaradın."
-    elif md_links_ok and funnel_enabled and ts_logged_in and not funnel_active:
+    elif not cloud and md_links_ok and funnel_enabled and ts_logged_in and not funnel_active:
         state = "funnel_setup_required"
         msg = (saved.get("message") if saved.get("step") in ("funnel_setup_required", "funnel_error") else None) or "Tailscale qoşuludur, lakin Funnel hələ aktivləşdirilməyib. 'Funnel-i aktivləşdir' düyməsini sıxın."
     elif mdpublic_svc and mdhttps_ok and nginx_config_loaded and report_ok and report_fresh and not (trusted_proxy_ok and report_mount_ok):
@@ -539,7 +557,7 @@ def collect_gateway_status():
         "message": msg,
         "port_conflicts": conflict_ports,
         "port_conflict_details": conflicts,
-        "funnel_login_url": (ts_status.get("AuthURL") or None) if md_links_ok and not ts_logged_in else None,
+        "funnel_login_url": (ts_status.get("AuthURL") or None) if md_links_ok and not cloud and not ts_logged_in else None,
         "funnel_enable_url": saved.get("funnel_enable_url") if (ts_logged_in and not funnel_active) else None,
         "checks": checks,
         "updated_at": utc_now(),
@@ -1719,6 +1737,10 @@ def handle_request(payload):
         if not set(payload.keys()).issubset({"action", "auth"}):
             return 400, {"error": "İcazə verilməyən sorğu sahəsi."}
         return 200, gateway_status_response()
+
+    if action in {"gateway_install","gateway_funnel_login","gateway_funnel_setup","gateway_repair","gateway_uninstall"} and _split_edge():
+        # Local provisioning would replace a private router with an Internet listener.
+        return 409, {"error": "Ayrı Gateway serveri istifadə olunur. Linkləri layihədən idarə edin."}
 
     if action == "gateway_funnel_login":
         if not set(payload.keys()).issubset({"action", "auth"}):

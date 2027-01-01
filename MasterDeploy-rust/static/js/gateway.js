@@ -61,7 +61,8 @@ async function renderProjectUrls(box, appId, current) {
         box.replaceChildren(output,links);
     } catch (error) {
         if (!current()) return;
-        if (error.status === 403 || error.status === 401) box.replaceChildren();
+        if (error.status === 403) box.textContent=error.message || 'MasterGateway modulunu yoxlayın.';
+        else if (error.status === 401) box.replaceChildren();
         else box.textContent='HTTPS linkləri yüklənmədi. Yenidən cəhd edin.';
     } finally {
         if (current()) box.removeAttribute('aria-busy');
@@ -87,11 +88,24 @@ function setGatewayReplicas(select, names, primary, previous = '') {
 let gatewayRefreshId = 0;
 async function refreshGateways() {
     const appId = currentAppDetailsId;
-    const form = document.getElementById('gateway-form');
     const box=document.getElementById('app-public-gateway');
     const requestId = ++gatewayRefreshId;
-    const current = () => requestId === gatewayRefreshId && appId === currentAppDetailsId && form.isConnected;
-    if (box) renderProjectUrls(box, appId, current);
+    const current = () => requestId === gatewayRefreshId && appId === currentAppDetailsId && box.isConnected;
+    const local=document.getElementById('gateway-local');
+    if(local && local.dataset.app!==appId){
+        local.open=false;
+        local.dataset.app=appId;
+    }
+    await Promise.all([box && renderProjectUrls(box,appId,current), local?.open && refreshLocalGateways()]);
+}
+
+let localRefreshId = 0;
+async function refreshLocalGateways() {
+    const appId = currentAppDetailsId;
+    const form = document.getElementById('gateway-form');
+    if(!form || !appId)return;
+    const requestId = ++localRefreshId;
+    const current = () => requestId === localRefreshId && appId === currentAppDetailsId && form.isConnected;
     form.hidden = true;
     form.dataset.app = '';
     document.getElementById('gateway-list').replaceChildren();
@@ -135,7 +149,7 @@ async function refreshGateways() {
             remove.onclick = async () => {
                 try {
                     await gatewayRequest('/' + route.port, {method:'DELETE'});
-                    if (currentAppDetailsId === appId) await refreshGateways();
+                    if (currentAppDetailsId === appId) await refreshLocalGateways();
                 } catch (error) { if (currentAppDetailsId === appId) message.textContent = error.message; }
             };
             const primary = names.get(route.app_id) || 'Layihə tapılmadı';
@@ -165,7 +179,7 @@ async function saveGateway(event) {
                 port: Number(document.getElementById('gateway-port').value)
             })
         });
-        if (currentAppDetailsId === appId) await refreshGateways();
+        if (currentAppDetailsId === appId) await refreshLocalGateways();
     } catch (error) {
         if (currentAppDetailsId === appId) document.getElementById('gateway-message').textContent = error.message;
     } finally { button.disabled = false; }

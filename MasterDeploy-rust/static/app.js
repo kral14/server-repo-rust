@@ -13,12 +13,18 @@ function toggleDeployTypeFields(prefix) {
 
     if (!deployType) return;
 
+    const buildModeGroup = document.getElementById(`${prefix}-build-mode-group`);
+    const buildCtxGroup = document.getElementById(`${prefix}-build-context-group`);
     if (deployType === 'image') {
         if (imageInputs) imageInputs.style.display = 'block';
         if (gitWrapper) gitWrapper.style.display = 'none';
+        if (buildModeGroup) buildModeGroup.style.display = 'none';
+        if (buildCtxGroup) buildCtxGroup.style.display = 'none';
     } else {
         if (imageInputs) imageInputs.style.display = 'none';
         if (gitWrapper) gitWrapper.style.display = 'block';
+        if (buildModeGroup) buildModeGroup.style.display = '';
+        if (buildCtxGroup) buildCtxGroup.style.display = '';
     }
 }
 

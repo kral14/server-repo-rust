@@ -437,38 +437,38 @@ async function deleteApp(appId, appName) {
                 // API DELETE sorğusunu başladırıq
                 const res = await fetch(`/api/applications/${appId}`, { method: 'DELETE' });
 
-                if (res.ok) {
-                    addLog('✅ Layihə uğurla silindi!', '#00e676');
-                    addActivityLog(`Tətbiq silindi: ${safeName}`, 'delete');
-
-                    const appsList = document.getElementById('applications-list');
-                    if (appsList) appsList.removeAttribute('data-render-hash');
-                    await loadApplications();
-
-                    setTimeout(() => {
-                        closeModal('delete-terminal-modal');
-                        switchTab('applications');
-                    }, 1000);
-                } else {
-                    const err = await res.text();
-                    addLog(`❌ XƏTA: Server silmə sorğusunu tamamlaya bilmədi. Cavab: ${err}`, '#ff1744');
-                    addActivityLog(`Tətbiq silmə uğursuz: ${safeName}`, 'error');
-
-                    const closeBtn = document.createElement('button');
-                    closeBtn.textContent = 'Bağla';
-                    closeBtn.style.cssText = 'margin-top: 15px; background: #555; color: #fff; border: none; padding: 8px 16px; border-radius: 4px; cursor: pointer;';
-                    closeBtn.onclick = () => { closeModal('delete-terminal-modal'); loadApplications(); };
-                    termBody.appendChild(closeBtn);
+                if (!res.ok) throw new Error(await res.text());
+                if (res.status === 202) {
+                    addLog('Sorğu qəbul edildi. Uzaq serverdən təsdiq gözlənilir…', '#ff9800');
+                    const until = Date.now() + 120000;
+                    while (true) {
+                        await new Promise(resolve => setTimeout(resolve, 1200));
+                        const result = await fetch('/api/applications/' + encodeURIComponent(appId), { cache: 'no-store' });
+                        if (result.status === 404 && (await result.text()).trim() === 'Application not found') break;
+                        if (!result.ok) throw new Error('Silmə nəticəsi alınmadı. HTTP ' + result.status);
+                        const app = await result.json();
+                        if (app.status === 'delete_failed') throw new Error(app.runtime_error || 'Silmə alınmadı.');
+                        if (app.status !== 'deleting' || Date.now() >= until) {
+                            throw new Error('Silmə təsdiqlənmədi. Layihənin statusunu yeniləyin.');
+                        }
+                    }
                 }
+                addLog('✅ Layihə uğurla silindi!', '#00e676');
+                addActivityLog('Tətbiq silindi: ' + safeName, 'delete');
             } catch (e) {
-                addLog(`❌ BAĞLANTI XƏTASI: Serverdən cavab alınmadı. Detal: ${e.message}`, '#ff1744');
-                addActivityLog(`Tətbiq silmə xətası: ${safeName}`, 'error');
-
+                addLog('❌ ' + e.message, '#ff7484');
+                addActivityLog('Tətbiq silmə xətası: ' + safeName, 'error');
+                const retry = document.createElement('button');
+                retry.textContent = 'Silməni təkrarla';
+                retry.onclick = () => deleteApp(appId, safeName);
+                termBody.appendChild(retry);
+            } finally {
                 const closeBtn = document.createElement('button');
                 closeBtn.textContent = 'Bağla';
-                closeBtn.style.cssText = 'margin-top: 15px; background: #555; color: #fff; border: none; padding: 8px 16px; border-radius: 4px; cursor: pointer;';
-                closeBtn.onclick = () => { closeModal('delete-terminal-modal'); loadApplications(); };
+                closeBtn.onclick = () => closeModal('delete-terminal-modal');
                 termBody.appendChild(closeBtn);
+                document.getElementById('applications-list')?.removeAttribute('data-render-hash');
+                await loadApplications();
             }
         }
     });

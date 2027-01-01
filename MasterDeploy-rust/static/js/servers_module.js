@@ -558,45 +558,6 @@ function switchServerVolumeTab(serverId, tabName) {
     }
 }
 
-function toggleDeployTypeFields(context) {
-    const typeSelect = document.getElementById(`${context}-deploy-type`);
-    const imgInputs = document.getElementById(`${context}-image-inputs`);
-    const gitInputs = document.getElementById(`${context}-git-section-wrapper`);
-    const builderSection = document.getElementById(`${context}-builder-content`);
-
-    if (!typeSelect) return;
-
-    if (typeSelect.value === 'image') {
-        if (imgInputs) imgInputs.style.display = 'block';
-        if (gitInputs) gitInputs.style.display = 'none';
-        
-        // Settings panelində Builder bölməsini də gizlədirik (çünki build getmir)
-        if (context === 'settings') {
-            const accordionBuilder = document.getElementById('settings-builder-content');
-            if (accordionBuilder) {
-                // Həmin accordion header-i də gizlədə bilərik
-                const accordionSection = accordionBuilder.parentElement;
-                if (accordionSection) accordionSection.style.display = 'none';
-            }
-        }
-    } else {
-        if (imgInputs) imgInputs.style.display = 'none';
-        if (gitInputs) gitInputs.style.display = 'block';
-        
-        if (context === 'wiz' && typeof loadWizGithubRepos === 'function') {
-            loadWizGithubRepos();
-        }
-
-        if (context === 'settings') {
-            const accordionBuilder = document.getElementById('settings-builder-content');
-            if (accordionBuilder) {
-                const accordionSection = accordionBuilder.parentElement;
-                if (accordionSection) accordionSection.style.display = 'flex';
-            }
-        }
-    }
-}
-
 // Handle server creation
 async function handleCreateServer(event) {
     event.preventDefault();
@@ -861,7 +822,10 @@ async function deleteServer(id, name) {
 // Setup (Provision) server
 async function setupServer(id, button) {
     const name = id;
-    if (button.disabled || !window.confirm("Seçilmiş Ubuntu/Debian serverində çatışmayan Docker, Git və curl qurulsun? Docker işə salınacaq. MasterGateway və WireGuard panelin öz hostunda ayrıca qurulur.")) return;
+    if (button.disabled || !await showConfirmModal({
+        title: 'Serveri hazırla', confirmText: 'Quraşdır',
+        message: "Seçilmiş Ubuntu/Debian serverində çatışmayan Docker, Git və curl qurulsun? Docker işə salınacaq. MasterGateway və WireGuard panelin öz hostunda ayrıca qurulur."
+    })) return;
     button.disabled = true;
     button.setAttribute('aria-busy','true');
     button.textContent = 'Hazırlanır…';
@@ -1006,11 +970,20 @@ async function probeServerHostKey() {
     if (probeBtn) { probeBtn.disabled = true; probeBtn.innerText = (window.mdI18n ? (probeBtn.setAttribute("data-i18n", "ui.52"), window.mdI18n.t("ui.52")) : '⏳ Oxunur...'); }
 
     try {
+        currentProbedHostKey = null;
+        for (const el of [probeBox, trustBtn, retrustBtn]) if (el) el.style.display = 'none';
         const res = await fetch(`/api/servers/${serverId}/host-key/probe`, { method: 'POST' });
-        if (!res.ok) throw new Error(await res.text());
-        const data = await res.json();
+        const raw = await res.text();
+        if (document.getElementById('hk-server-id')?.value !== serverId) return;
+        if (!res.ok && [502, 504].includes(res.status))
+            throw new Error((window.mdI18n?.t('hk.unavailable') || 'SSH host açarı alınmadı.') + ' (HTTP ' + res.status + ')');
+        if (/^\s*</.test(raw) || /text\/html/i.test(res.headers.get('content-type') || ''))
+            throw new Error(window.mdI18n?.t('hk.badResponse') || 'Paneldən düzgün cavab alınmadı.');
+        if (!res.ok) throw new Error(raw.slice(0, 240));
+        const data = JSON.parse(raw);
 
         await refreshHostKeyModalData(serverId);
+        if (document.getElementById('hk-server-id')?.value !== serverId) return;
 
         if (data.probed) {
             currentProbedHostKey = data.probed;

@@ -9,3 +9,10 @@ temp_*
 
 
 .masterdeploy-dev/
+
+# Local previews, diagnostics and unused legacy artwork
+static/favicon.png
+design-prototypes/
+**/__pycache__/
+test-*.png
+settings-local.png

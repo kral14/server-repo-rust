@@ -17,14 +17,14 @@
             window.mdRestoreTimeout = setTimeout(() => document.documentElement.classList.remove('md-restoring'), 4000);
         }
     </script>
-    <title>DeployMaster Dashboard</title>
+    <title>MasterDeploy Dashboard</title>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link
         href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700&family=Space+Grotesk:wght@400;500;600&display=swap"
         rel="stylesheet">
-    <link rel="stylesheet" href="/style.css?v=23">
-    <link rel="icon" type="image/png" href="/favicon.png">
+    <link rel="stylesheet" href="/style.css?v=26">
+    <link rel="icon" type="image/svg+xml" href="/masterdeploy.svg">
     <!-- Lucide Icons -->
     <script src="https://unpkg.com/lucide@latest/dist/umd/lucide.min.js"></script>
     <script>
@@ -47,11 +47,9 @@
     <header id="desktop-topbar" class="desktop-topbar">
         <div class="topbar-left">
             <div class="topbar-brand" style="display: flex; align-items: center; gap: 0.65rem;">
-                <div style="width: 28px; height: 28px; border-radius: 7px; background: linear-gradient(135deg, rgba(0, 210, 255, 0.2), rgba(124, 58, 237, 0.25)); border: 1px solid rgba(0, 210, 255, 0.35); display: flex; align-items: center; justify-content: center; box-shadow: 0 0 10px rgba(0, 210, 255, 0.2); flex-shrink: 0;">
-                    <i data-lucide="layers" style="width: 16px; height: 16px; color: #00d2ff;"></i>
-                </div>
+                <img src="/masterdeploy.svg" width="30" height="30" alt="" style="flex:none">
                 <div style="display: flex; align-items: center; gap: 6px;">
-                    <span class="topbar-title" style="font-size: 1.02rem; font-weight: 700; background: linear-gradient(135deg, #ffffff 40%, #a5b4fc 100%); -webkit-background-clip: text; background-clip: text; -webkit-text-fill-color: transparent;">DeployMaster</span>
+                    <span class="topbar-title" style="font-size: 1.02rem; font-weight: 700; background: linear-gradient(135deg, #ffffff 40%, #a5b4fc 100%); -webkit-background-clip: text; background-clip: text; -webkit-text-fill-color: transparent;">MasterDeploy</span>
                     <div style="display: flex; align-items: center; gap: 4px; margin-left: 2px;">
                         <span onclick="openHelpCenter()"
                             style="cursor: pointer; opacity: 0.85; display: inline-flex; align-items: center; transition: opacity 0.2s;"
@@ -355,7 +353,7 @@
                 <div class="info-box">
                     <h3 style="display: flex; align-items: center; gap: 8px;">
                         <i data-lucide="sparkles" style="width: 18px; height: 18px; color: #facc15;"></i>
-                        <span>DeployMaster haqqında</span>
+                        <span>MasterDeploy haqqında</span>
                     </h3>
                     <p>Bu platforma Rust dilində yazılmışdır və 1 GB RAM-ı olan Oracle Always Free serverləri üçün
                         xüsusi olaraq optimallaşdırılmışdır. Bütün resursların səmərəli istifadəsini təmin edir.</p>
@@ -401,25 +399,25 @@
         // Qlobal fallback - hər hansı modul hələ yüklənməyibsə belə interfeysin çökməsinin qarşısını alır
         window.addActivityLog = window.addActivityLog || function(msg, type, mod) { console.log('[LOG-FALLBACK]', msg, type, mod); };
     </script>
-    <script src="/js/i18n.js?v=1"></script>
-    <script src="/js/window_manager.js?v=10"></script>
-    <script src="/js/activity_logs.js?v=5"></script>
-    <script src="/js/servers_module.js?v=5"></script>
+    <script src="/js/i18n.js?v=2"></script>
+    <script src="/js/window_manager.js?v=11"></script>
+    <script src="/js/activity_logs.js?v=6"></script>
+    <script src="/js/servers_module.js?v=6"></script>
     <script src="/js/applications_module.js?v=10"></script>
     <script src="/js/wizard_module.js?v=7"></script>
     <script src="/js/deploy_terminal.js?v=3"></script>
-    <script src="/js/app_details_module.js?v=10"></script>
+    <script src="/js/app_details_module.js?v=11"></script>
     <script src="/js/system_updates.js?v=5"></script>
     <script src="/js/help_center.js?v=4"></script>
-    <script src="/js/public_gateway.js?v=5"></script>
-    <script src="/js/gateway.js?v=5"></script>
+    <script src="/js/public_gateway.js?v=8"></script>
+    <script src="/js/gateway.js?v=6"></script>
     <script src="/js/wireguard.js?v=3"></script>
-    <script src="/js/plugins.js?v=14"></script>
-    <script src="/js/ssh_keys_helpers.js?v=3"></script>
+    <script src="/js/plugins.js?v=16"></script>
+    <script src="/js/ssh_keys_helpers.js?v=4"></script>
     <script src="/js/background_services.js?v=19"></script>
-    <script src="/js/keys_tokens.js?v=4"></script>
+    <script src="/js/keys_tokens.js?v=5"></script>
     <script src="/js/postgres_module.js?v=10"></script>
-    <script src="/js/auth_module.js?v=3"></script>
+    <script src="/js/auth_module.js?v=4"></script>
     <script src="/js/database_backups.js?v=1"></script>
     <script src="/app.js?v=8.8"></script>
 

@@ -56,6 +56,7 @@ const GW_CHECK_LABELS = [
     ['trusted_proxy', 'Proxy etibarı'],
     ['port_80_free', 'Port 80'],
     ['port_443_free', 'Port 443'],
+    ['cloudflare_origin', 'Cloudflare · Gateway'],
     ['tailscale_logged_in', 'TS girişi'],
     ['funnel_active', 'Funnel aktiv'],
 ];
@@ -65,6 +66,8 @@ function renderGatewayChecks(checks, conflicts) {
     const conflictSet = new Set(Array.isArray(conflicts) ? conflicts : []);
     return GW_CHECK_LABELS.map(([key, label]) => {
         if (!(key in checks)) return '';
+        if (key==='cloudflare_origin' && !checks[key]) return '';
+        if (checks.cloudflare_origin && ['port_80_free','port_443_free','md_links_container','tailscale_logged_in','funnel_active'].includes(key)) return '';
         let ok = !!checks[key];
         let cls = ok ? 'ok' : 'miss';
         let prefix = ok ? '✓' : '×';
@@ -79,7 +82,7 @@ function renderGatewayChecks(checks, conflicts) {
 function renderMasterGatewayCard(p) {
     const meta = gatewayStateMeta(p);
     const conflicts = Array.isArray(p.port_conflicts) ? p.port_conflicts : [];
-    const hasConflict = conflicts.length > 0;
+    const hasConflict = !p.checks?.cloudflare_origin && conflicts.length > 0;
     const checksHtml = renderGatewayChecks(p.checks, conflicts);
     const message = meta.raw === 'missing_helper' ? 'Panel hostuna bağlantı yoxdur. Uzaq tətbiq serveri üçün Serverlər → Serveri hazırla seçin. Gateway üçün Linux hostunda MasterDeploy qurulmalıdır.' : p.status_message || (p.installed ? 'Host gateway statusu yoxlanılır…' : 'Bir dəfə quraşdırın. Layihələri sonra ayrı-ayrılıqda qoşa bilərsiniz.');
     const safeUrl = safeTailscaleAuthUrl(p.funnel_login_url);
@@ -90,7 +93,8 @@ function renderMasterGatewayCard(p) {
     const isLoginReq = meta.raw === 'provider_login_required';
     const isFunnelSetupReq = meta.raw === 'funnel_setup_required';
     const isFailed = meta.raw === 'failed';
-    const canRepair = !isMissingHelper && !isInstalling && (isReady || isFailed || isFunnelSetupReq || meta.raw === 'blocked');
+    const split = !!p.checks?.split_edge;
+    const canRepair = !split && !isMissingHelper && !isInstalling && (isReady || isFailed || isFunnelSetupReq || meta.raw === 'blocked');
     const directDisabled = hasConflict ? 'disabled' : '';
     const progressPct = ({
         checking_deps: 15,
@@ -102,7 +106,7 @@ function renderMasterGatewayCard(p) {
     })[p.progress_step] || 25;
     const actionLabel = isFailed || meta.raw === 'blocked'
         ? 'Təkrar cəhd et'
-        : (isReady ? 'Yenidən yoxla' : 'Quraşdır');
+        : 'Quraşdır';
 
     return `
     <section class="plugin-card gw-prov-card" data-state="${escapePluginHtml(meta.raw)}" aria-label="MasterGateway">
@@ -116,11 +120,11 @@ function renderMasterGatewayCard(p) {
             <div class="gw-prov-head-actions">
                 <button type="button" class="btn btn-secondary btn-sm" id="gateway-recheck">Yenilə</button>
                 ${canRepair ? '<button type="button" class="btn btn-secondary btn-sm" id="gateway-repair">Təmir et</button>' : ''}
-                ${p.installed ? '<button type="button" class="btn btn-secondary btn-sm gw-stop-btn" id="gateway-uninstall">Modulu sil</button>' : ''}
+                ${!split && p.installed ? '<button type="button" class="btn btn-secondary btn-sm gw-stop-btn" id="gateway-uninstall">Modulu sil</button>' : ''}
             </div>
         </div>
         <p class="gw-prov-msg ${meta.raw === 'checking' || isInstalling ? 'gw-loading' : ''}" role="status" aria-live="polite" id="gateway-status-msg">${escapePluginHtml(message)}</p>
-        ${checksHtml ? `<div class="gw-prov-chips" aria-label="Asılılıqlar">${checksHtml}</div>` : ''}
+        ${checksHtml ? `<details class="gw-diagnostics"><summary>Texniki məlumatlar</summary><div class="gw-prov-chips" aria-label="Asılılıqlar">${checksHtml}</div></details>` : ''}
         ${isInstalling ? `
             <div class="gw-prov-progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${progressPct}" aria-label="MasterGateway quraşdırma irəliləyişi">
                 <div class="gw-prov-progress-bar" style="width:${progressPct}%"></div>
@@ -141,18 +145,18 @@ function renderMasterGatewayCard(p) {
                 <button type="button" class="btn btn-primary btn-sm" id="gateway-funnel-setup">Funnel-i aktivləşdir</button>
                 ${safeEnableUrl ? `<a class="btn btn-secondary btn-sm" id="gateway-funnel-enable-link" href="${escapePluginHtml(safeEnableUrl)}" target="_blank" rel="noopener noreferrer">Tailnet-də Funnel aç ↗</a>` : ''}
             </div>` : ''}
-        ${!isMissingHelper && !isReady && !isInstalling && !isLoginReq && !isFunnelSetupReq && meta.raw !== 'checking' ? `
+        ${!split && !isMissingHelper && !isReady && !isInstalling && !isLoginReq && !isFunnelSetupReq && meta.raw !== 'checking' ? `
             <form class="gw-prov-form" id="gateway-provision-form">
                 <label for="gw-prov-mode">Rejim
-                    <select id="gw-prov-mode" name="mode" ${isMissingHelper ? 'disabled' : ''}>
+                    <select id="gw-prov-mode" name="mode">
                         <option value="funnel" selected>Tailscale Funnel (Caddy qorunur)</option>
                         <option value="direct" ${directDisabled}>Birbaşa HTTPS (${hasConflict ? 'Port konflikti' : '80/443'})</option>
                     </select>
                 </label>
-                <label for="gw-prov-suffix">Suffix (istəyə bağlı)
-                    <input id="gw-prov-suffix" name="suffix" type="text" placeholder="məs. example.sslip.io" maxlength="200" ${isMissingHelper ? 'disabled' : ''}>
+                <label for="gw-prov-suffix" hidden>Domen (istəyə bağlı)
+                    <input id="gw-prov-suffix" name="suffix" type="text" placeholder="example.com" maxlength="200" disabled>
                 </label>
-                <button type="submit" class="btn btn-primary btn-sm" id="gateway-install" ${isMissingHelper ? 'disabled title="Əvvəlcə VM-də install.sh bootstrap icra edin"' : ''}>${escapePluginHtml(actionLabel)}</button>
+                <button type="submit" class="btn btn-primary btn-sm" id="gateway-install">${escapePluginHtml(actionLabel)}</button>
             </form>` : ''}
     </section>`;
 }
@@ -320,6 +324,7 @@ async function loadPlugins(manual = false) {
         if (pluginRenderState?.container === container && pluginRenderState.snapshot === snapshot &&
             container.firstElementChild === pluginRenderState.first && container.firstElementChild) return;
 
+        const diagnosticsOpen = container.querySelector('.gw-diagnostics')?.open;
         container.innerHTML = plugins.map(p => {
             installedPlugins[p.id] = p.installed;
             if (p.id === 'mastergateway') return renderMasterGatewayCard(p);
@@ -349,20 +354,32 @@ async function loadPlugins(manual = false) {
         const gwCard = container.querySelector('.gw-prov-card');
         const gwPlugin = plugins.find(x => x.id === 'mastergateway');
         if (gwCard && gwPlugin) {
+            const diagnostics = gwCard.querySelector('.gw-diagnostics');
+            if (diagnostics && diagnosticsOpen) diagnostics.open = true;
             const recheckBtn = gwCard.querySelector('#gateway-recheck');
             if (recheckBtn) recheckBtn.onclick = async () => {
                 await gatewayAction(recheckBtn, 'Status yoxlanılır…');
             };
 
             const provForm = gwCard.querySelector('#gateway-provision-form');
-            if (provForm) provForm.onsubmit = async (ev) => {
-                ev.preventDefault();
-                const choice = provForm.elements.mode;
-                const mode = choice.value === 'direct' && !choice.selectedOptions[0]?.disabled ? 'direct' : 'funnel';
-                const suffix = (provForm.elements.suffix?.value || '').trim();
-                const body = suffix ? { mode, suffix } : { mode };
-                await runGatewayTask(mode === 'funnel' ? 'Tailscale Funnel' : 'Birbaşa HTTPS', '/api/plugins/mastergateway/provision', body);
-            };
+            if (provForm) {
+                const { mode: choice, suffix } = provForm.elements;
+                const isDirect = () => choice.value === 'direct' && !choice.selectedOptions[0]?.disabled;
+                const updateMode = () => {
+                    suffix.disabled = !isDirect();
+                    suffix.closest('label').hidden = suffix.disabled;
+                    provForm.classList.toggle('gw-direct', !suffix.disabled);
+                };
+                choice.addEventListener('change', updateMode);
+                updateMode();
+                provForm.onsubmit = async (ev) => {
+                    ev.preventDefault();
+                    const mode = isDirect() ? 'direct' : 'funnel';
+                    const body = { mode };
+                    if (mode === 'direct' && suffix.value.trim()) body.suffix = suffix.value.trim();
+                    await runGatewayTask(mode === 'funnel' ? 'Tailscale Funnel' : 'Birbaşa HTTPS', '/api/plugins/mastergateway/provision', body);
+                };
+            }
 
             const loginBtn = gwCard.querySelector('#gateway-funnel-login');
             if (loginBtn) loginBtn.onclick = () => gatewayAction(loginBtn, 'Giriş linki hazırlanır…', 'funnel-login');
@@ -388,13 +405,9 @@ async function loadPlugins(manual = false) {
             }
             if (gwPlugin.installed && gwPlugin.runtime_state === 'ready') {
                 const hint = document.createElement('p');
+                hint.className = 'gw-prov-subnote';
                 hint.textContent = 'Link yaratmaq və yayımı idarə etmək üçün layihəni açın.';
                 gwCard.append(hint);
-            } else if (gwPlugin.installed && gwPlugin.runtime_state !== 'ready') {
-                const note = document.createElement('p');
-                note.className = 'gw-prov-subnote';
-                note.textContent = 'Host gateway hazır deyil — ictimai HTTPS linkləri gizlədildi.';
-                gwCard.append(note);
             }
         }
     } catch (e) {
@@ -593,85 +606,4 @@ async function uninstallPlugin(id) {
         console.error(e);
         if (typeof showToast === 'function') showToast(`Xəta: ${e.message}`, 'error');
     }
-}
-
-
-function toggleAppMenu(event, appId) {
-    event.stopPropagation();
-    // Bütün digər açıq menyuları bağla və z-indexləri sıfırla
-    document.querySelectorAll('.app-dropdown-menu').forEach(m => m.style.display = 'none');
-    document.querySelectorAll('.list-item').forEach(item => item.style.zIndex = 'auto');
-
-    const menu = document.getElementById(`app-menu-${appId}`);
-    if (menu) {
-        const isClosed = menu.style.display === 'none' || menu.style.display === '';
-        if (isClosed) {
-            menu.style.display = 'flex';
-            const listItem = menu.closest('.list-item');
-            if (listItem) {
-                listItem.style.zIndex = '1000';
-            }
-        } else {
-            menu.style.display = 'none';
-        }
-    }
-}
-
-// Global click event ilə drop menyularını kənara basanda bağlamaq
-document.addEventListener('click', () => {
-    document.querySelectorAll('.app-dropdown-menu').forEach(m => m.style.display = 'none');
-    document.querySelectorAll('.list-item').forEach(item => item.style.zIndex = 'auto');
-});
-
-// Modallar açılanda pluginləri yüklə
-const originalShowModal = showModal;
-showModal = async function (id) {
-    await originalShowModal(id);
-    if (id === 'plugins-modal') {
-        if (typeof loadPlugins === 'function') await loadPlugins();
-    }
-};
-
-
-async function showGatewayDemo(card) {
-    const panel = document.createElement('div');
-    panel.id = 'gateway-demo';
-    panel.style.cssText = 'padding:14px;border-top:1px solid var(--card-border);overflow-wrap:anywhere';
-    card.style.display = 'block';
-    card.append(panel);
-    const button = (text, action) => {
-        const b=document.createElement('button');
-        b.className='btn btn-secondary';
-        b.textContent=text;
-        b.onclick=action;
-        return b;
-    };
-    async function refresh(active) {
-        panel.textContent='Xidmətlər yoxlanılır…';
-        try {
-            if (typeof active==='boolean') {
-                await gatewayRequest('/demo',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(active)});
-            }
-            const status = await (await gatewayRequest('/demo',{cache:'no-store'})).json();
-            if(!status){panel.remove();return;}
-            panel.innerHTML='<strong>HTTPS · Sınaq layihəsi</strong><p style="margin:8px 0"></p><div style="display:flex;flex-wrap:wrap;gap:10px;margin:8px 0"></div><small></small>';
-            panel.querySelector('p').textContent = 'Əsas xidmət · '+(status.primary?'işləyir':'əlçatmazdır')+'   /   Ehtiyat · '+(status.backup?'işləyir':'əlçatmazdır');
-            const row=panel.querySelector('div');
-            if(status.published){
-                const a=document.createElement('a');
-                a.href=status.url;
-                a.textContent='Sınaq səhifəsini aç ↗';
-                a.target='_blank';
-                a.rel='noopener noreferrer';
-                a.className='btn btn-primary';
-                row.append(a);
-            }
-            row.append(button(status.published?'Yayımı dayandır':'HTTPS ilə yayımla',()=>refresh(!status.published)),button('Yenilə',()=>refresh()));
-            panel.querySelector('small').textContent=(status.published?'Yayımdadır':'Dayandırılıb')+' · Son başlanğıcdan qəbul edilən sorğular: '+status.accepted;
-        } catch(e) {
-            panel.textContent=e.message+' ';
-            panel.append(button('Yenidən yoxla',()=>refresh()));
-        }
-    }
-    await refresh();
 }

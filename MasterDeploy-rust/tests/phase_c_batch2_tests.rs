@@ -738,17 +738,20 @@ async fn test_c2_5_bounded_cache_eviction_and_deleted_app_cleanup() {
         )
         .await
         .unwrap();
-    assert_eq!(del_res.status(), StatusCode::OK);
+    assert_eq!(del_res.status(), StatusCode::ACCEPTED);
 
     exec.release_barrier_ip("10.254.9.9").await;
     let probe_resp = probe_task.await.unwrap();
     assert_eq!(probe_resp.status(), StatusCode::NOT_FOUND);
 
-    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM applications WHERE id = 'app-del'")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert_eq!(count, 0);
+    wait_until(2000, "remote async delete finishes DB cleanup", || async {
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM applications WHERE id = 'app-del'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        count == 0
+    })
+    .await;
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -1065,7 +1068,7 @@ async fn test_c2_9_cancel_queued_and_running_probes_on_app_and_server_delete() {
 
     // Gözləyən app-da-2 silinir -> növbədən dərhal ləğv edilir
     let del2 = app.clone().oneshot(Request::builder().method(Method::DELETE).uri("/api/applications/app-da-2").header(header::COOKIE, &cookie).header("X-MD-CSRF", "1").body(Body::empty()).unwrap()).await.unwrap();
-    assert_eq!(del2.status(), StatusCode::OK);
+    assert_eq!(del2.status(), StatusCode::ACCEPTED);
     wait_until(2000, "deleted queued app-da-2 cancels immediately", || async {
         probe_mgr.queued_probes_count() == 0
     })
@@ -1073,7 +1076,7 @@ async fn test_c2_9_cancel_queued_and_running_probes_on_app_and_server_delete() {
 
     // İşləyən app-da-1 silinir -> aktiv probe ləğv edilir
     let del1 = app.clone().oneshot(Request::builder().method(Method::DELETE).uri("/api/applications/app-da-1").header(header::COOKIE, &cookie).header("X-MD-CSRF", "1").body(Body::empty()).unwrap()).await.unwrap();
-    assert_eq!(del1.status(), StatusCode::OK);
+    assert_eq!(del1.status(), StatusCode::ACCEPTED);
     exec.release_barrier_ip("10.253.2.1").await;
     wait_until(2000, "deleted running app-da-1 clears in_flight", || async {
         probe_mgr.in_flight_count().await == 0
@@ -1197,4 +1200,39 @@ async fn test_c2_10_stale_cleanup_isolation_and_c2_11_active_server_semaphore_ev
     .await;
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn remote_delete_rejects_duplicate_then_recovers_after_ssh_denial() {
+    let (pool, dir) = setup_isolated_db().await;
+    let cookie = create_admin_cookie(&pool).await;
+    let exec = Arc::new(ControllableProbeExecutor::new());
+    let ip = "10.253.9.1";
+    seed_remote_server_and_app(&pool, "box", ip, "deleting", "demo", "running").await;
+    exec.set_ip_behavior(ip, Duration::ZERO, MockSshOutcome::Fail(1, "denied".into())).await;
+    exec.set_barrier_ip(Some(ip)).await;
+    let app = create_app(AppState::new_with_probe_manager(pool.clone(), exec.clone(),
+        Arc::new(AuthConfig::default()), Arc::new(StatusProbeManager::new())));
+    let req = |method, suffix: &str| Request::builder().method(method)
+        .uri(format!("/api/applications/deleting{}",suffix)).header(header::COOKIE,&cookie)
+        .header("X-MD-CSRF","1").body(Body::empty()).unwrap();
+    let result = app.clone().oneshot(req(Method::DELETE,"")).await.unwrap();
+    assert_eq!(result.status(),StatusCode::ACCEPTED);
+    wait_until(2000, "ssh entered", || async { exec.calls_for_ip(ip).await == 1 }).await;
+    assert_eq!(app.clone().oneshot(req(Method::DELETE,"")).await.unwrap().status(),StatusCode::CONFLICT);
+    assert_eq!(app.clone().oneshot(req(Method::POST,"/stop")).await.unwrap().status(),StatusCode::CONFLICT);
+    exec.release_barrier_ip(ip).await;
+    wait_until(2000,"failed deletion",|| async {
+        sqlx::query_scalar::<_,bool>("SELECT status='delete_failed' AND runtime_error LIKE '%denied%' FROM applications WHERE id='deleting'")
+            .fetch_one(&pool).await.unwrap()
+    }).await;
+    assert_eq!(app.clone().oneshot(req(Method::POST,"/restart")).await.unwrap().status(),StatusCode::CONFLICT);
+    exec.set_ip_behavior(ip,Duration::ZERO,MockSshOutcome::Ok(String::new())).await;
+    assert_eq!(app.oneshot(req(Method::DELETE,"")).await.unwrap().status(),StatusCode::ACCEPTED);
+    wait_until(2000,"confirmed deletion",|| async {
+        sqlx::query_scalar::<_,i64>("SELECT COUNT(*) FROM applications WHERE id='deleting'").fetch_one(&pool).await.unwrap()==0
+    }).await;
+    assert_eq!(exec.calls_for_ip(ip).await,2);
+    pool.close().await;
+    let _ = std::fs::remove_dir_all(dir);
 }

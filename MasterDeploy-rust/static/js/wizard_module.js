@@ -66,8 +66,8 @@ function setupWizardDraft() {
         const bar = document.createElement('div');
         bar.className = 'uc-draft-bar';
         bar.innerHTML = '<span id="draft-status"></span><button type="button" class="btn btn-secondary">Sıfırla</button>';
-        bar.querySelector('button').onclick = () => {
-            if (!confirm('Qaralama və daxil edilmiş məlumatlar silinsin?')) return;
+        bar.querySelector('button').onclick = async () => {
+            if (!await showConfirmModal({ title: 'Qaralamanı sıfırla', message: 'Qaralama və daxil edilmiş məlumatlar silinsin?', confirmText: 'Sıfırla', type: 'danger' })) return;
             clearWizardDraft();
             showCreateServiceTab();
         };
@@ -110,13 +110,14 @@ function setupWizardDraft() {
         }
         wizSelectedSource = wizField('deploy-type').value==='image' ? 'docker' : 'github';
     }
-    selectBuildOption(d?.build==='dockerfile'?'dockerfile':'buildpack');
+    selectBuildOption(d?.build === 'dockerfile' ? 'dockerfile' : (d?.build === 'buildpack' ? 'buildpack' : 'auto'));
     toggleDeployTypeFields('wiz');
     wizField('branch-group').style.display = 'block';
     initWizardSettingsV2();
     // Birbaşa kompakt Sazlamalar ekranını aç (üst GitHub / Docker tabları ilə)
     syncWizardSourceTabs(wizField('deploy-type')?.value === 'image' ? 'image' : 'git');
     goToStep(4);
+    if (wizSelectedSource === 'docker') openWizardPanel('source');
     wizardActive = true;
 }
 
@@ -131,6 +132,10 @@ function syncWizardSourceTabs(deployType) {
         btn.classList.toggle('active', on);
         btn.setAttribute('aria-selected', String(on));
     });
+}
+
+function openWizardPanel(key) {
+    document.querySelector('#wizard-config-form .uw-nav [data-uw-tab="' + key + '"]')?.click();
 }
 
 function initWizardSettingsV2() {
@@ -164,6 +169,7 @@ function initWizardSettingsV2() {
         gitBtn.innerHTML = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><line x1="6" y1="3" x2="6" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/></svg><span>GitHub</span>';
         gitBtn.onclick = () => {
             syncWizardSourceTabs('git');
+            openWizardPanel('source');
             saveWizardDraft();
         };
         const imgBtn = document.createElement('button');
@@ -174,6 +180,7 @@ function initWizardSettingsV2() {
         imgBtn.innerHTML = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/><path d="m3.3 7 8.7 5 8.7-5"/><path d="M12 22V12"/></svg><span>Docker</span>';
         imgBtn.onclick = () => {
             syncWizardSourceTabs('image');
+            openWizardPanel('source');
             saveWizardDraft();
         };
         tabs.append(gitBtn, imgBtn);
@@ -183,6 +190,7 @@ function initWizardSettingsV2() {
     // Mənbə select dəyişəndə də üst tablarla sinxron qalsın
     wizField('deploy-type')?.addEventListener('change', (e) => {
         syncWizardSourceTabs(e.target.value === 'image' ? 'image' : 'git');
+        if (wizSelectedSource === 'github') loadWizGithubRepos();
     });
 
     const layout = document.createElement('div');
@@ -229,7 +237,7 @@ function initWizardSettingsV2() {
             const btn = nav.querySelectorAll('button[data-uw-tab]')[j];
             if (btn) btn.setAttribute('aria-pressed', String(on));
         });
-        if (idx === 1 && typeof loadWizGithubRepos === 'function') {
+        if (idx === 1 && wizSelectedSource === 'github' && typeof loadWizGithubRepos === 'function') {
             loadWizGithubRepos();
         }
     };
@@ -335,7 +343,7 @@ function goToStep(step) {
     // When going to step 4, ensure servers and GitHub repos are loaded
     if (step === 4) {
         loadWizServers();
-        loadWizGithubRepos();
+        if (wizSelectedSource === 'github') loadWizGithubRepos();
     }
 
     if (step >= 3) saveWizardDraft();
@@ -363,7 +371,9 @@ function selectSource(source) {
         // For simplicity, we can let user enter name and then we will customize configuration.
         // Let's go to Step 4 directly.
         resetWizEnvVarsContainer();
+        syncWizardSourceTabs('image');
         goToStep(4);
+        openWizardPanel('source');
     }
 }
 
@@ -673,7 +683,8 @@ async function loadWizGithubRepos(forceRefresh = false, preferred = '') {
             finally { this.disabled = false; }
         };
         document.getElementById('wiz-gh-remove').onclick = async function(){
-            if (!confirm('Seçilmiş GitHub profili silinsin?')) return;
+            const profileId = profiles.value;
+            if (!await showConfirmModal({ title: 'GitHub profilini sil', message: 'Seçilmiş GitHub profili silinsin?', confirmText: 'Sil', type: 'danger' }) || profiles.value !== profileId) return;
             try {
                 await ghRequest('/'+encodeURIComponent(profiles.value),{method:'DELETE'});
                 profiles.value = '';
@@ -876,6 +887,62 @@ function resetWizEnvVarsContainer() {
     }
 }
 
+function syncWizBuildMode(mode) {
+    const m = mode === 'buildpack' || mode === 'dockerfile' ? mode : 'auto';
+    wizSelectedBuildOption = m;
+    if (typeof saveWizardDraft === 'function') saveWizardDraft();
+}
+
+function renderBuildPlanSummary(cardEl, plan) {
+    if (!cardEl || !plan) return;
+    cardEl.style.display = 'block';
+    const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    const conflictHtml = plan.legacy_conflict
+        ? `<div style="color:#fbbf24;font-weight:600;margin-bottom:4px;">⚠ Ziddiyyət: köhnə Buildpack seçimi kök Dockerfile ilə toqquşur (Tövsiyə: ${esc(plan.recommended_mode || 'dockerfile')}).</div>`
+        : '';
+    const shaHtml = plan.commit_sha ? ` • Commit: <code>${esc(String(plan.commit_sha).slice(0, 7))}</code>` : '';
+    const reasonsHtml = (plan.reasons || []).map(r => `<div>• ${esc(r)}</div>`).join('');
+    const warnsHtml = (plan.warnings || []).map(w => `<div style="color:#fcd34d;">⚠ ${esc(w)}</div>`).join('');
+    cardEl.innerHTML = `${conflictHtml}<div><strong>Plan:</strong> ${esc(plan.resolved_mode)} / ${esc(plan.project_kind)} (${esc(plan.service_kind)})${shaHtml}</div><div><strong>Kontekst:</strong> <code>${esc(plan.build_context || '.')}</code> • <strong>Health:</strong> <code>${esc(plan.health_path || '/')}</code> (${esc(plan.health_expected_status || '2xx')})</div>${reasonsHtml}${warnsHtml}`;
+}
+
+async function runWizardBuildPlanAnalysis() {
+    const card = document.getElementById('wiz-plan-card');
+    if (card) { card.style.display = 'block'; card.textContent = 'Plan analiz edilir...'; }
+    const deployType = document.getElementById('wiz-deploy-type')?.value || 'git';
+    const hostPort = parseInt(document.getElementById('wiz-app-port')?.value) || 8080;
+    const cPortVal = document.getElementById('wiz-container-port')?.value?.trim();
+    const payload = {
+        deploy_type: deployType,
+        repo_url: deployType === 'git' ? (document.getElementById('wiz-app-repo')?.value?.trim() || null) : null,
+        branch: document.getElementById('wiz-app-branch')?.value?.trim() || 'main',
+        registry_image: deployType === 'image' ? (document.getElementById('wiz-registry-image')?.value?.trim() || null) : null,
+        build_mode: deployType === 'git' ? (document.getElementById('wiz-build-mode')?.value || 'auto') : 'image',
+        build_context: document.getElementById('wiz-build-context')?.value?.trim() || '.',
+        host_port: hostPort,
+        container_port: cPortVal ? parseInt(cPortVal) || null : null,
+        health_path: document.getElementById('wiz-health-path')?.value?.trim() || '/',
+        health_expected_status: document.getElementById('wiz-health-expected')?.value?.trim() || '2xx',
+        service_kind: document.getElementById('wiz-service-kind')?.value || 'web',
+        github_profile: document.getElementById('wiz-gh-profile')?.value || null,
+    };
+    try {
+        const res = await fetch('/api/applications/analyze', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload),
+        });
+        if (!res.ok) {
+            const msg = await res.text();
+            if (card) card.textContent = `Analiz xətası: ${msg}`;
+            return;
+        }
+        renderBuildPlanSummary(card, await res.json());
+    } catch (e) {
+        if (card) card.textContent = `Analiz xətası: ${e.message}`;
+    }
+}
+
 // Final Deploy Trigger from Wizard
 async function handleWizardDeploy(event) {
     if (event) {
@@ -901,6 +968,7 @@ async function handleWizardDeploy(event) {
         const appName = appNameInput ? appNameInput.value.trim() : '';
         if (!appName) {
             showToast('Zəhmət olmasa Service Name (Tətbiq adı) daxil edin.', 'warning');
+            openWizardPanel('general');
             if (appNameInput) appNameInput.focus();
             return;
         }
@@ -908,12 +976,14 @@ async function handleWizardDeploy(event) {
         const portVal = appPortInput ? parseInt(appPortInput.value) : 0;
         if (!portVal || isNaN(portVal) || portVal <= 0) {
             showToast('Zəhmət olmasa düzgün Daxili Port nömrəsi daxil edin.', 'warning');
+            openWizardPanel('general');
             if (appPortInput) appPortInput.focus();
             return;
         }
 
         const serverId = appServerSelect ? appServerSelect.value : '';
         if (!serverId) {
+            openWizardPanel('general');
             showToast('Zəhmət olmasa Hədəf Serveri seçin.', 'warning');
             return;
         }
@@ -946,21 +1016,15 @@ async function handleWizardDeploy(event) {
             }
 
             if (!repoUrl) {
-                const srcContent = document.getElementById('wiz-source-content');
-                if (srcContent && srcContent.style.display === 'none') {
-                    toggleAccordion('wiz-source-content', srcContent.previousElementSibling);
-                }
-                alert("⚠️ Zəhmət olmasa 'Mənbə və Yayım Tipi' bölməsindən Git Repo URL daxil edin.");
+                openWizardPanel('source');
+                await showAlertModal("⚠️ Zəhmət olmasa 'Mənbə və Yayım Tipi' bölməsindən Git Repo URL daxil edin.");
                 if (appRepoInput) appRepoInput.focus();
                 return;
             }
         } else {
             if (!registryImage) {
-                const srcContent = document.getElementById('wiz-source-content');
-                if (srcContent && srcContent.style.display === 'none') {
-                    toggleAccordion('wiz-source-content', srcContent.previousElementSibling);
-                }
-                alert("⚠️ Zəhmət olmasa 'Mənbə və Yayım Tipi' bölməsindən Docker Registry İmic Linkini daxil edin.");
+                openWizardPanel('source');
+                await showAlertModal("⚠️ Zəhmət olmasa 'Mənbə və Yayım Tipi' bölməsindən Docker Registry İmic Linkini daxil edin.");
                 if (registryImageInput) registryImageInput.focus();
                 return;
             }
@@ -977,16 +1041,17 @@ async function handleWizardDeploy(event) {
             const v = values[i].value.trim();
             if (k) {
                 if (values[i].dataset?.restored && !v) {
-                alert('Bərpa olunan ENV dəyərini daxil edin və ya həmin sətri silin.');
-                values[i].focus();
-                return;
-            }
-            envVarsList.push(`${k}=${v}`);
+                    openWizardPanel('env');
+                    await showAlertModal('Bərpa olunan ENV dəyərini daxil edin və ya həmin sətri silin.');
+                    values[i].focus();
+                    return;
+                }
+                envVarsList.push(`${k}=${v}`);
             }
         }
         const envVarsString = envVarsList.join('\n');
 
-        const buildPackType = (typeof wizSelectedBuildOption !== 'undefined' && wizSelectedBuildOption) ? wizSelectedBuildOption : 'dockerfile';
+        const buildPackType = (typeof wizSelectedBuildOption !== 'undefined' && wizSelectedBuildOption) ? wizSelectedBuildOption : 'auto';
         let buildCommand = null;
         let runCommand = null;
         let dockerfilePath = null;
@@ -1008,12 +1073,12 @@ async function handleWizardDeploy(event) {
         const dfWorkDir = document.getElementById('wiz-df-work-dir');
         const dfPriv = document.getElementById('wiz-df-privileged');
 
-        if (buildPackType === 'buildpack') {
+        if (deployType === 'git' && buildPackType === 'buildpack') {
             buildCommand = bpBuildCmd ? bpBuildCmd.value.trim() || null : null;
             runCommand = bpRunCmd ? bpRunCmd.value.trim() || null : null;
             workDir = bpWorkDir ? bpWorkDir.value.trim() || null : null;
             privileged = bpPriv && bpPriv.checked ? 1 : 0;
-        } else {
+        } else if (deployType === 'git' && (buildPackType === 'dockerfile' || buildPackType === 'auto')) {
             dockerfilePath = dfPath ? dfPath.value.trim() || null : null;
             entrypoint = dfEntry ? dfEntry.value.trim() || null : null;
             command = dfCmd ? dfCmd.value.trim() || null : null;
@@ -1021,6 +1086,18 @@ async function handleWizardDeploy(event) {
             workDir = dfWorkDir ? dfWorkDir.value.trim() || null : null;
             privileged = dfPriv && dfPriv.checked ? 1 : 0;
         }
+
+        const buildModeSelect = document.getElementById('wiz-build-mode');
+        if (deployType === 'git' && buildModeSelect && buildModeSelect.value) {
+            buildPackType = buildModeSelect.value;
+        }
+        const cPortInput = document.getElementById('wiz-container-port');
+        const ctxInput = document.getElementById('wiz-build-context');
+        const healthInput = document.getElementById('wiz-health-path');
+        const healthExpectedInput = document.getElementById('wiz-health-expected');
+        const kindInput = document.getElementById('wiz-service-kind');
+        const hostPortVal = appPortInput ? parseInt(appPortInput.value) || 8080 : 8080;
+        const containerPortVal = cPortInput && cPortInput.value.trim() ? parseInt(cPortInput.value) || hostPortVal : null;
 
         const memInput = document.getElementById('wiz-app-memory');
         const cpuInput = document.getElementById('wiz-app-cpu');
@@ -1031,10 +1108,16 @@ async function handleWizardDeploy(event) {
             name: appName,
             repo_url: repoUrl,
             branch: branch || 'main',
-            port: appPortInput ? parseInt(appPortInput.value) || 8080 : 8080,
+            port: hostPortVal,
+            container_port: containerPortVal,
+            build_context: deployType === 'git' && ctxInput ? ctxInput.value.trim() || null : null,
+            health_path: healthInput ? healthInput.value.trim() || null : null,
+            health_expected_status: healthExpectedInput ? healthExpectedInput.value.trim() || null : null,
+            service_kind: kindInput ? kindInput.value || 'web' : 'web',
             server_id: serverId,
             env_vars: envVarsString,
-            build_pack_type: buildPackType,
+            build_mode: deployType === 'git' ? buildPackType : 'image',
+            build_pack_type: deployType === 'git' ? buildPackType : 'image',
             build_command: buildCommand,
             run_command: runCommand,
             dockerfile_path: dockerfilePath,

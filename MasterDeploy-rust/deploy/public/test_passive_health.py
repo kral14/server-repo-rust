@@ -82,6 +82,37 @@ class PassiveHealthTests(unittest.TestCase):
     def read_status(self):
         return json.loads((self.report / "status.json").read_text(encoding="utf-8"))
 
+    def test_proxied_zone_is_scoped_and_coexists_with_old_sites(self):
+        with closing(sqlite3.connect(self.db_path)) as db:
+            db.execute("UPDATE gateway_public SET slug='lechek.mdgate.win' WHERE slug='route-a'")
+            db.commit()
+        with mock.patch.object(controller,'targets',return_value={'app-a':'127.0.0.1:8081'}), \
+                mock.patch.object(controller,'run',return_value=''), \
+                mock.patch.object(controller,'issue') as issue:
+            controller.sync()
+            self.assertNotIn('lechek.mdgate.win',self.read_status()['routes'])
+            (self.root/'cloudflare.zone').write_text('mdgate.win')
+            controller.sync()
+            self.assertNotIn('lechek.mdgate.win',self.read_status()['routes'])
+            self.assertEqual(self.read_status()['cloudflare_zone'],'')
+            (self.root/'cloudflare.confirmed').write_text('mdgate.win')
+            controller.sync()
+            status=self.read_status()
+            self.assertEqual(status['cloudflare_zone'],'mdgate.win')
+            self.assertEqual(status['routes']['lechek.mdgate.win']['hostname'],'lechek.mdgate.win')
+            rendered=controller.apply.call_args.args[0]
+            self.assertIn('server_name route-b.example.sslip.io;',rendered)
+            self.assertIn('md-zone.sock default_server;',rendered)
+            self.assertIn('md-zone.sock;\n    server_name lechek.mdgate.win;',rendered)
+            self.assertIn('/_public_gate/'+self.rev_a,rendered)
+            self.assertNotIn('live/lechek',rendered)
+            issue.assert_not_called()
+            for slug in ('x.other.win','abc.other.win','admin.mdgate.win','md-path-test.mdgate.win','a.b.mdgate.win'):
+                self.assertFalse(controller.validate(slug,'/',self.rev_a,'mdgate.win'))
+            (self.root/'cloudflare.zone').write_text('bad.zone;deny all')
+            controller.sync()
+            self.assertNotIn('md-zone.sock',controller.apply.call_args.args[0])
+
     def test_only_compatible_saved_backups_are_routed(self):
         with closing(sqlite3.connect(self.db_path)) as con:
             con.execute("CREATE TABLE gateway_routes(port,app_id,fallback)")

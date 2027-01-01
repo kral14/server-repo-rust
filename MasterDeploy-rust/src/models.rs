@@ -177,6 +177,67 @@ pub struct Application {
     pub probe_deferred: Option<bool>,
     #[sqlx(default)]
     pub probe_defer_reason: Option<String>,
+    #[sqlx(default)]
+    pub container_port: Option<i64>,
+    #[sqlx(default)]
+    pub build_context: Option<String>,
+    #[sqlx(default)]
+    pub health_path: Option<String>,
+    #[sqlx(default)]
+    pub health_expected_status: Option<String>,
+    #[sqlx(default)]
+    pub service_kind: Option<String>,
+    #[sqlx(default)]
+    pub build_mode: Option<String>,
+    #[sqlx(default)]
+    pub registry_username: Option<String>,
+    #[sqlx(default)]
+    pub last_built_sha: Option<String>,
+    #[sqlx(default)]
+    pub last_built_image_id: Option<String>,
+    #[sqlx(default)]
+    pub last_deploy_status: Option<String>,
+    #[sqlx(default)]
+    pub last_deploy_error: Option<String>,
+    #[sqlx(default)]
+    pub running_version: Option<String>,
+    #[sqlx(default)]
+    pub app_ready: Option<i64>,
+    #[sqlx(default)]
+    pub last_health_code: Option<i64>,
+    #[sqlx(default)]
+    pub last_health_checked_at: Option<String>,
+    #[sqlx(default)]
+    pub active_container_name: Option<String>,
+    #[sqlx(default)]
+    pub active_host_port: Option<i64>,
+    #[sqlx(default)]
+    pub active_container_port: Option<i64>,
+    #[sqlx(default)]
+    pub active_health_path: Option<String>,
+    #[sqlx(default)]
+    pub active_health_expected: Option<String>,
+    #[sqlx(default)]
+    pub active_service_kind: Option<String>,
+    #[sqlx(default)]
+    pub active_image_id: Option<String>,
+    #[sqlx(default)]
+    pub active_built_sha: Option<String>,
+    #[sqlx(default)]
+    pub last_deploy_downtime_ms: Option<i64>,
+    #[sqlx(default)]
+    pub deploy_strategy: Option<String>,
+}
+
+impl Application {
+    /// Məntiqi layihə adı (`name`) ilə hazırda faktiki xidmət edən aktiv konteyner adını (`active_container_name`) ayırır.
+    pub fn effective_container_name(&self) -> &str {
+        self.active_container_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(self.name.trim())
+    }
 }
 
 pub const APPLICATION_SELECT_COLUMNS_BASE: &str = "id, name, repo_url, branch, port, server_id, status, env_vars, build_pack_type, \
@@ -196,7 +257,12 @@ pub const APPLICATION_SELECT_COLUMNS: &str = "id, name, repo_url, branch, port, 
      auto_deploy_enabled, auto_deploy_interval, auto_deploy_timeout, \
      CAST(last_auto_deploy_check AS TEXT) as last_auto_deploy_check, \
      current_deployment_id, deploy_generation, \
-     runtime_status, CAST(runtime_checked_at AS TEXT) as runtime_checked_at, runtime_error, runtime_latency_ms";
+     runtime_status, CAST(runtime_checked_at AS TEXT) as runtime_checked_at, runtime_error, runtime_latency_ms, \
+     container_port, build_context, health_path, health_expected_status, service_kind, build_mode, registry_username, \
+     last_built_sha, last_built_image_id, last_deploy_status, last_deploy_error, running_version, \
+     app_ready, last_health_code, CAST(last_health_checked_at AS TEXT) as last_health_checked_at, \
+     active_container_name, active_host_port, active_container_port, active_health_path, active_health_expected, \
+     active_service_kind, active_image_id, active_built_sha, last_deploy_downtime_ms, deploy_strategy";
 
 #[derive(Debug, Deserialize)]
 pub struct CreateApplicationInput {
@@ -222,32 +288,125 @@ pub struct CreateApplicationInput {
     pub auto_deploy_enabled: Option<i64>,
     pub auto_deploy_interval: Option<i64>,
     pub auto_deploy_timeout: Option<i64>,
+    #[serde(default)]
+    pub container_port: Option<i64>,
+    #[serde(default)]
+    pub build_context: Option<String>,
+    #[serde(default)]
+    pub health_path: Option<String>,
+    #[serde(default)]
+    pub health_expected_status: Option<String>,
+    #[serde(default)]
+    pub service_kind: Option<String>,
+    #[serde(default)]
+    pub build_mode: Option<String>,
+    #[serde(default)]
+    pub registry_username: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
+/// Distinguishes an omitted JSON field (`Missing`, preserve DB value)
+/// from an explicit JSON `null` (`Null`, clear/reset DB value) and `Value(T)`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PatchField<T> {
+    Missing,
+    Null,
+    Value(T),
+}
+
+impl<T> Default for PatchField<T> {
+    fn default() -> Self {
+        Self::Missing
+    }
+}
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for PatchField<T> {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Option::<T>::deserialize(deserializer).map(|opt| match opt {
+            Some(v) => PatchField::Value(v),
+            None => PatchField::Null,
+        })
+    }
+}
+
+impl<T> PatchField<T> {
+    pub fn as_opt(&self) -> Option<&T> {
+        match self {
+            Self::Value(v) => Some(v),
+            _ => None,
+        }
+    }
+
+    pub fn is_present(&self) -> bool {
+        !matches!(self, Self::Missing)
+    }
+
+    pub fn resolve_owned(self, existing: Option<T>) -> Option<T> {
+        match self {
+            Self::Missing => existing,
+            Self::Null => None,
+            Self::Value(v) => Some(v),
+        }
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
 pub struct UpdateApplicationInput {
-    pub repo_url: Option<String>,
-    pub branch: Option<String>,
-    pub port: Option<i64>,
-    pub env_vars: Option<String>,
-    pub build_pack_type: Option<String>,
-    pub build_command: Option<String>,
-    pub run_command: Option<String>,
-    pub dockerfile_path: Option<String>,
-    pub entrypoint: Option<String>,
-    pub command: Option<String>,
-    pub target: Option<String>,
-    pub work_dir: Option<String>,
-    pub privileged: Option<i64>,
-    pub memory_limit: Option<String>,
-    pub cpu_limit: Option<f64>,
-    #[serde(skip_serializing)]
-    pub cf_worker_url: Option<String>,
-    pub deploy_type: Option<String>,
-    pub registry_image: Option<String>,
-    pub auto_deploy_enabled: Option<i64>,
-    pub auto_deploy_interval: Option<i64>,
-    pub auto_deploy_timeout: Option<i64>,
+    #[serde(default)]
+    pub repo_url: PatchField<String>,
+    #[serde(default)]
+    pub branch: PatchField<String>,
+    #[serde(default)]
+    pub port: PatchField<i64>,
+    #[serde(default)]
+    pub env_vars: PatchField<String>,
+    #[serde(default)]
+    pub build_pack_type: PatchField<String>,
+    #[serde(default)]
+    pub build_command: PatchField<String>,
+    #[serde(default)]
+    pub run_command: PatchField<String>,
+    #[serde(default)]
+    pub dockerfile_path: PatchField<String>,
+    #[serde(default)]
+    pub entrypoint: PatchField<String>,
+    #[serde(default)]
+    pub command: PatchField<String>,
+    #[serde(default)]
+    pub target: PatchField<String>,
+    #[serde(default)]
+    pub work_dir: PatchField<String>,
+    #[serde(default)]
+    pub privileged: PatchField<i64>,
+    #[serde(default)]
+    pub memory_limit: PatchField<String>,
+    #[serde(default)]
+    pub cpu_limit: PatchField<f64>,
+    #[serde(skip_serializing, default)]
+    pub cf_worker_url: PatchField<String>,
+    #[serde(default)]
+    pub deploy_type: PatchField<String>,
+    #[serde(default)]
+    pub registry_image: PatchField<String>,
+    #[serde(default)]
+    pub auto_deploy_enabled: PatchField<i64>,
+    #[serde(default)]
+    pub auto_deploy_interval: PatchField<i64>,
+    #[serde(default)]
+    pub auto_deploy_timeout: PatchField<i64>,
+    #[serde(default)]
+    pub container_port: PatchField<i64>,
+    #[serde(default)]
+    pub build_context: PatchField<String>,
+    #[serde(default)]
+    pub health_path: PatchField<String>,
+    #[serde(default)]
+    pub health_expected_status: PatchField<String>,
+    #[serde(default)]
+    pub service_kind: PatchField<String>,
+    #[serde(default)]
+    pub build_mode: PatchField<String>,
+    #[serde(default)]
+    pub registry_username: PatchField<String>,
 }
 
 #[derive(Debug, Deserialize)]

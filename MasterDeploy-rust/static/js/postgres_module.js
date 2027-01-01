@@ -267,7 +267,9 @@ async function togglePgPortAccess() {
         ? "⚠️ PostgreSQL portunu (5432) xaricə açmaq istəyirsiniz?\nBu zaman xarici IP ilə birbaşa (məs: DBeaver, Python skript) qoşulmaq mümkün olacaq."
         : "🔒 PostgreSQL portunu (5432) xaricə bağlamaq istəyirsiniz?\nBu zaman yalnız server daxilindəki Docker konteynerləri və localhost qoşula biləcək.";
 
-    if (!confirm(confirmMsg)) return;
+    const serverId = currentPgServerId;
+    if (!await showConfirmModal({ title: 'PostgreSQL', message: confirmMsg, type: 'danger',
+        confirmText: targetOpen ? 'Portu aç' : 'Portu bağla' }) || currentPgServerId !== serverId) return;
 
     if (btn) btn.disabled = true;
     if (txt) txt.textContent = targetOpen ? 'Açılır...' : 'Bağlanır...';
@@ -797,7 +799,11 @@ function openPgDbDetails(itemJsonEncoded) {
 }
 
 async function deletePgDatabasePrompt(serverId, dbName, appName) {
-    if (!confirm(`⚠️ DİQQƏT: '${appName}' layihəsinin '${dbName}' bazasını və onun bütün məlumatlarını tamamilə silmək istədiyinizdən əminsiniz?`)) {
+    if (!await showConfirmModal({
+        title: 'Verilənlər bazasını sil', subtitle: appName,
+        message: `“${dbName}” bazası bütün məlumatları ilə birlikdə silinsin?`,
+        warning: 'Bu əməliyyatı geri qaytarmaq mümkün deyil.', type: 'danger', confirmText: 'Sil'
+    })) {
         return;
     }
 

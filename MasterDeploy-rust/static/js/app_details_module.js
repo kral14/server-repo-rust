@@ -393,33 +393,6 @@ function downloadLogs(targetId = 'terminal-body', filename = 'logs.txt') {
     URL.revokeObjectURL(url);
 }
 
-// Also modify copyTerminalLogs to handle specific IDs
-function copyTerminalLogs(targetId = 'terminal-body') {
-    const el = document.getElementById(targetId);
-    if (!el) return;
-    const text = el.innerText || el.textContent;
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-        navigator.clipboard.writeText(text).then(() => {
-            alert('Loqlar kopyalandı');
-        }).catch(err => {
-            console.error('Kopyalama xətası:', err);
-        });
-    } else {
-        const ta = document.createElement('textarea');
-        ta.value = text;
-        ta.style.position = 'fixed';
-        ta.style.left = '-9999px';
-        document.body.appendChild(ta);
-        ta.select();
-        try {
-            document.execCommand('copy');
-            alert('Loqlar kopyalandı');
-        } catch (err) {
-            console.error('Kopyalama xətası (fallback):', err);
-        }
-        document.body.removeChild(ta);
-    }
-}
 let currentAppId = null;
 
 
@@ -677,7 +650,10 @@ function setDetailsLoading(message) {
 async function openAppDetails(appId, autoSwitchToOverview = true) {
     const changed = document.getElementById('tab-app-details')?.dataset.renderedProject !== appId;
     if (changed && settingsDirty()) {
-        if (settingsEditor.busy || !confirm(settingsEditor.root.firstElementChild.words[6]+' — '+settingsEditor.root.firstElementChild.words[5]+'?')) return;
+        if (settingsEditor.busy || !await showConfirmModal({
+            message: settingsEditor.root.firstElementChild.words[6]+' — '+settingsEditor.root.firstElementChild.words[5]+'?',
+            type: 'danger'
+        })) return;
         settingsEditor=null;
     }
     if (changed) {
@@ -916,15 +892,6 @@ function switchAppTab(tabId) {
     }
 }
 
-function handleDeleteAppClick(event, appId, encodedName) {
-    if (event) {
-        event.stopPropagation();
-        event.preventDefault();
-    }
-    const appName = encodedName ? decodeURIComponent(encodedName) : 'Adsız Layihə';
-    deleteApp(appId, appName);
-}
-
 function deleteAppFromDetails() {
     if (!currentAppDetailsId) return;
     const appName = currentAppDetailsName || 'Tətbiq';
@@ -1082,6 +1049,26 @@ async function openAppSettings(appId, showModalBool = true, preloadedApp = null)
 
         document.getElementById('settings-branch').value = app.branch || 'main';
         document.getElementById('settings-port').value = app.port || 8080;
+        const cPortEl = document.getElementById('settings-container-port');
+        if (cPortEl) cPortEl.value = app.container_port != null ? String(app.container_port) : '';
+        const ctxEl = document.getElementById('settings-build-context');
+        if (ctxEl) ctxEl.value = app.build_context || '.';
+        const healthEl = document.getElementById('settings-health-path');
+        if (healthEl) healthEl.value = app.health_path || '/';
+        const healthExpEl = document.getElementById('settings-health-expected');
+        if (healthExpEl) healthExpEl.value = app.health_expected_status || '2xx';
+        const svcKindEl = document.getElementById('settings-service-kind');
+        if (svcKindEl) svcKindEl.value = app.service_kind || 'web';
+        const readyBadge = document.getElementById('settings-readiness-badge');
+        if (readyBadge) {
+            const shaShort = (app.active_built_sha || app.last_built_sha) ? String(app.active_built_sha || app.last_built_sha).slice(0, 7) : '';
+            const readyText = app.app_ready === 1 ? 'Aktiv V1 hazır' : (app.app_ready === 0 ? 'Hazır deyil' : 'Yoxlanmayıb');
+            const lastAttempt = app.last_deploy_status && app.last_deploy_status !== 'success'
+                ? ` • Son cəhd: ${app.last_deploy_status}${app.last_deploy_error ? ` (${String(app.last_deploy_error).slice(0, 48)})` : ''}`
+                : '';
+            const dt = app.last_deploy_downtime_ms != null ? ` • Keçid: ${app.last_deploy_downtime_ms}ms` : '';
+            readyBadge.textContent = `${readyText}${app.last_health_code ? ` (${app.last_health_code})` : ''}${shaShort ? ` • SHA ${shaShort}` : ''}${lastAttempt}${dt}`;
+        }
         populateSettingsEnvVars(app.env_vars || '');
         document.getElementById('settings-build-command').value = app.build_command || '';
         document.getElementById('settings-run-command').value = app.run_command || '';
@@ -1125,7 +1112,7 @@ async function openAppSettings(appId, showModalBool = true, preloadedApp = null)
             autoTimeoutEl.value = app.auto_deploy_timeout != null ? String(app.auto_deploy_timeout) : '10';
         }
 
-        const bpt = app.build_pack_type || 'dockerfile';
+        const bpt = app.build_mode || app.build_pack_type || 'auto';
         settingsSelectBuild(bpt);
         initSettingsV2(app);
 
@@ -1138,37 +1125,57 @@ async function openAppSettings(appId, showModalBool = true, preloadedApp = null)
 }
 
 function settingsSelectBuild(type) {
+    const autoBtn = document.getElementById('settings-auto-btn');
     const bpBtn = document.getElementById('settings-bp-btn');
     const dfBtn = document.getElementById('settings-df-btn');
     const bpFields = document.getElementById('settings-bp-fields');
     const dfFields = document.getElementById('settings-df-fields');
-    const isBp = type === 'buildpack';
+    const normType = type === 'buildpack' || type === 'dockerfile' ? type : 'auto';
+    const isAuto = normType === 'auto';
+    const isBp = normType === 'buildpack';
+    const isDf = normType === 'dockerfile';
 
+    if (autoBtn) {
+        autoBtn.classList.toggle('active', isAuto);
+        autoBtn.setAttribute('aria-pressed', String(isAuto));
+        autoBtn.removeAttribute('style');
+    }
     if (bpBtn) {
         bpBtn.classList.toggle('active', isBp);
         bpBtn.setAttribute('aria-pressed', String(isBp));
         bpBtn.removeAttribute('style');
     }
     if (dfBtn) {
-        dfBtn.classList.toggle('active', !isBp);
-        dfBtn.setAttribute('aria-pressed', String(!isBp));
+        dfBtn.classList.toggle('active', isDf);
+        dfBtn.setAttribute('aria-pressed', String(isDf));
         dfBtn.removeAttribute('style');
     }
-    if (bpFields) bpFields.style.display = isBp ? '' : 'none';
-    if (dfFields) dfFields.style.display = isBp ? 'none' : '';
-    settingsCurrentBuildType = type;
+    if (bpFields) bpFields.style.display = (isBp || isAuto) ? '' : 'none';
+    if (dfFields) dfFields.style.display = (isDf || isAuto) ? '' : 'none';
+    settingsCurrentBuildType = normType;
 }
 
-let settingsCurrentBuildType = 'dockerfile';
+let settingsCurrentBuildType = 'auto';
 
 function buildSettingsPayload() {
     const isImage = document.getElementById('settings-deploy-type').value === 'image';
+    const cPortEl = document.getElementById('settings-container-port');
+    const ctxEl = document.getElementById('settings-build-context');
+    const healthEl = document.getElementById('settings-health-path');
+    const healthExpEl = document.getElementById('settings-health-expected');
+    const svcKindEl = document.getElementById('settings-service-kind');
     return {
         repo_url: isImage ? "" : document.getElementById('settings-repo-url').value.trim() || "",
         branch: document.getElementById('settings-branch').value.trim() || "",
         port: parseInt(document.getElementById('settings-port').value) || null,
+        container_port: cPortEl && cPortEl.value.trim() ? parseInt(cPortEl.value) || null : null,
+        build_context: isImage ? null : (ctxEl ? ctxEl.value.trim() || null : null),
+        health_path: healthEl ? healthEl.value.trim() || null : null,
+        health_expected_status: healthExpEl ? healthExpEl.value.trim() || null : null,
+        service_kind: svcKindEl ? svcKindEl.value || 'web' : 'web',
         env_vars: getSettingsEnvVarsString() || null,
-        build_pack_type: settingsCurrentBuildType,
+        build_mode: isImage ? 'image' : settingsCurrentBuildType,
+        build_pack_type: isImage ? 'image' : settingsCurrentBuildType,
         build_command: document.getElementById('settings-build-command').value.trim() || null,
         run_command: document.getElementById('settings-run-command').value.trim() || null,
         dockerfile_path: document.getElementById('settings-dockerfile-path').value.trim() || null,
@@ -1183,6 +1190,46 @@ function buildSettingsPayload() {
         auto_deploy_interval: parseInt(document.getElementById('settings-autodeploy-interval')?.value) || 15,
         auto_deploy_timeout: parseInt(document.getElementById('settings-autodeploy-timeout')?.value) || 10,
     };
+}
+
+async function runSettingsBuildPlanAnalysis() {
+    const card = document.getElementById('settings-plan-card');
+    if (card) { card.style.display = 'block'; card.textContent = 'Plan analiz edilir...'; }
+    const p = buildSettingsPayload();
+    try {
+        const res = await fetch('/api/applications/analyze', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                deploy_type: p.deploy_type,
+                repo_url: p.repo_url || null,
+                branch: p.branch || 'main',
+                registry_image: p.registry_image || null,
+                build_mode: p.build_mode,
+                build_context: p.build_context || '.',
+                dockerfile_path: p.dockerfile_path || null,
+                host_port: p.port || 8080,
+                container_port: p.container_port,
+                health_path: p.health_path || '/',
+                health_expected_status: p.health_expected_status || '2xx',
+                service_kind: p.service_kind || 'web',
+                explicit_legacy_buildpack: p.build_mode === 'buildpack',
+            }),
+        });
+        if (!res.ok) {
+            const msg = await res.text();
+            if (card) card.textContent = `Analiz xətası: ${msg}`;
+            return;
+        }
+        const plan = await res.json();
+        if (typeof renderBuildPlanSummary === 'function') {
+            renderBuildPlanSummary(card, plan);
+        } else if (card) {
+            card.textContent = `Plan: ${plan.resolved_mode} / ${plan.project_kind} (kontekst: ${plan.build_context || '.'})`;
+        }
+    } catch (e) {
+        if (card) card.textContent = `Analiz xətası: ${e.message}`;
+    }
 }
 
 
@@ -1574,35 +1621,6 @@ async function restartApp() {
     }
 }
 
-
-// Copy terminal logs to clipboard
-function copyTerminalLogs() {
-    const terminal = document.getElementById('terminal-body');
-    const text = terminal.innerText || terminal.textContent || '';
-    if (!text.trim()) return;
-
-    navigator.clipboard.writeText(text).then(() => {
-        const btn = document.getElementById('copy-logs-btn');
-        const original = btn.innerHTML;
-        btn.innerHTML = '✅ Kopyalandı';
-        btn.style.color = 'var(--success-color)';
-        btn.style.borderColor = 'var(--success-color)';
-        setTimeout(() => {
-            btn.innerHTML = original;
-            btn.style.color = '';
-            btn.style.borderColor = '';
-        }, 2000);
-    }).catch(() => {
-        // Fallback for older browsers
-        const range = document.createRange();
-        range.selectNodeContents(terminal);
-        const sel = window.getSelection();
-        sel.removeAllRanges();
-        sel.addRange(range);
-        document.execCommand('copy');
-        sel.removeAllRanges();
-    });
-}
 
 // GitHub Integration Functions
 async function loadGithubToken() {

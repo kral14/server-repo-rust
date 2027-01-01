@@ -87,6 +87,22 @@
     border-color: rgba(99,102,241,0.5);
 }
 .kt-field textarea { font-family: monospace; resize: vertical; line-height: 1.5; }
+#kt-ssh-overlay .kt-overlay-card { max-height:calc(100dvh - 2rem); overflow:auto; box-sizing:border-box; }
+#kt-key-import [hidden] { display:none !important; }
+.kt-key-drop { display:flex; align-items:center; gap:10px; border:1px dashed #495774; border-radius:8px; background:#171f33; padding:7px 9px; margin-bottom:7px; }
+#kt-key-import.dragging .kt-key-drop, #kt-key-import.dragging textarea { border-color:#a5b4fc; background:#242e50; }
+.kt-key-drop button { flex:none; display:inline-flex; align-items:center; gap:6px; cursor:pointer; color:#d3d9ff; font-size:13px; font-weight:600; background:#29335a; border:1px solid #424e81; border-radius:6px; padding:7px 10px; }
+.kt-key-drop button:hover { background:#394782; }
+.kt-key-drop button:focus-visible { outline:2px solid #99adff; outline-offset:2px; }
+#kt-key-clear { background:transparent; padding:5px; border:0; }
+#kt-key-file-status { flex:1; min-width:0; font-size:12px; line-height:1.35; color:#b4c1d7; overflow-wrap:anywhere; }
+#kt-key-file-status[data-error] { color:#fda4af; }
+@media(max-width:480px) {
+    #kt-ssh-overlay { padding:8px; }
+    #kt-ssh-overlay .kt-overlay-card { padding:14px; max-height:calc(100dvh - 16px); }
+    #kt-ssh-overlay .kt-overlay-actions { flex-wrap:wrap; gap:7px; }
+    .kt-key-drop { gap:6px; flex-wrap:wrap; }
+}
 .kt-field-row {
     display: flex;
     align-items: center;
@@ -201,9 +217,18 @@
                 <label><span data-i18n="keys.description">Təsvir (İxtiyari)</span></label>
                 <input type="text" id="kt-key-desc" placeholder="Açar haqqında qısa məlumat">
             </div>
-            <div class="kt-field">
-                <label>SSH Private Key <span style="color:#ef4444;">*</span></label>
-                <textarea id="kt-key-private" required rows="6" placeholder="-----BEGIN OPENSSH PRIVATE KEY-----&#10;...&#10;-----END OPENSSH PRIVATE KEY-----"></textarea>
+            <div class="kt-field" id="kt-key-import">
+                <label for="kt-key-private">SSH Private Key <span style="color:#ef4444;">*</span></label>
+                <div class="kt-key-drop">
+                    <input id="kt-key-file" type="file" hidden>
+                    <button type="button" id="kt-key-pick" aria-describedby="kt-key-file-status">
+                        <svg width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 8V5a1 1 0 0 1 1-1h5l2 3h9a1 1 0 0 1 1 1v2M3 20l-1-9h20l-2 9z" stroke-linejoin="round"/></svg>
+                        <span data-i18n="keys.pickFile">Fayl seç</span>
+                    </button>
+                    <span id="kt-key-file-status" role="status" data-i18n="keys.dropFile">və ya açar faylını bura sürüklə</span>
+                    <button type="button" id="kt-key-clear" hidden data-i18n="keys.clearFile">Təmizlə</button>
+                </div>
+                <textarea id="kt-key-private" required rows="4" spellcheck="false" autocomplete="off" autocapitalize="off" placeholder="-----BEGIN OPENSSH PRIVATE KEY-----&#10;...&#10;-----END OPENSSH PRIVATE KEY-----"></textarea>
             </div>
             <div class="kt-overlay-actions">
                 <button type="button" class="kt-btn-cancel" onclick="ktHideOverlay('kt-ssh-overlay')"><span data-i18n="confirm.cancelBtn">Ləğv Et</span></button>

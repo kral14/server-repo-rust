@@ -43,6 +43,9 @@ def sample_inspect():
 
 class UpdaterTests(unittest.TestCase):
     def setUp(self):
+        split = mock.patch.object(updater, "_split_edge", return_value=False)
+        split.start()
+        self.addCleanup(split.stop)
         self.tmp = tempfile.TemporaryDirectory()
         self.ctrl = Path(self.tmp.name)
         self.env_patch = mock.patch.dict(
@@ -392,6 +395,32 @@ class UpdaterTests(unittest.TestCase):
         self.assertTrue(st_ready["checks"]["report_fresh"])
         self.assertEqual(st_ready["funnel_slots"], [8443])
 
+        def cloud_run(args, **kwargs):
+            if args == ["systemctl","is-active","caddy"]:
+                return mock.Mock(returncode=0, stdout="active")
+            return fake_ready_run(args, **kwargs)
+        with mock.patch.object(updater,"run_cmd",side_effect=cloud_run), \
+             mock.patch.object(Path,"is_socket",return_value=True), \
+             mock.patch.object(updater,"_check_report_fresh",return_value=(True,True,{"cloudflare_zone":"mdgate.win"})), \
+             mock.patch.object(updater,"_read_tailscale_status",side_effect=AssertionError("Funnel is optional")):
+            cloud=updater.collect_gateway_status()
+            self.assertEqual(cloud["runtime_state"],"ready")
+            self.assertTrue(cloud["checks"]["cloudflare_origin"])
+
+        def split_run(args, **kwargs):
+            if args == ["systemctl","is-active","md-edge.socket"]:
+                return mock.Mock(returncode=0,stdout="active")
+            return fake_ready_run(args, **kwargs)
+        with mock.patch.object(updater,"_split_edge",return_value=True), \
+             mock.patch.object(updater,"run_cmd",side_effect=split_run), \
+             mock.patch.object(Path,"is_socket",return_value=True), \
+             mock.patch.object(updater,"_check_report_fresh",return_value=(True,True,{"cloudflare_zone":"mdgate.win"})):
+            remote = updater.collect_gateway_status()
+            self.assertTrue(remote["checks"]["split_edge"])
+            self.assertEqual(remote["runtime_state"],"ready")
+            with mock.patch.object(Path,"is_socket",return_value=False):
+                self.assertEqual(updater.collect_gateway_status()["runtime_state"],"failed")
+
         # Stale status.json must NOT report ready!
         with mock.patch.object(updater, "run_cmd", side_effect=fake_ready_run), \
              mock.patch.object(Path, "is_file", return_value=True), \
@@ -446,6 +475,7 @@ class UpdaterTests(unittest.TestCase):
         self.assertFalse(any(c[:2] == ["docker", "run"] for c in calls))
         self.assertFalse(any(c[:2] == ["docker", "network"] for c in calls))
 
+    @unittest.skipUnless(os.name == "posix", "Requires POSIX directory descriptors, ownership and mode bits")
     def test_gateway_install_funnel_preserves_caddy_and_is_idempotent(self):
         calls = []
         assets = self.ctrl / "assets"

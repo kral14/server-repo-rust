@@ -98,8 +98,9 @@ function mountWireGuard(container) {
             toggle.hidden=false;
             toggle.textContent=on?'Dayandır':(status.peers.length || status.events.length?'Aktivləşdir':'Quraşdır');
             toggle.className='btn '+(on?'btn-secondary':'btn-primary');
-            toggle.onclick=()=>{
-                if(!on || confirm('VPN bağlantıları kəsiləcək. SSH tunelinin işlədiyinə əminsiniz?')) update({op:on?'stop':'install'});
+            toggle.onclick=async ()=>{
+                if(!on || await showConfirmModal({title:'VPN dayandırılsın?', type:'danger', confirmText:'Dayandır',
+                    message:'VPN bağlantıları kəsiləcək. SSH tunelinin işlədiyinə əminsiniz?'})) update({op:on?'stop':'install'});
             };
             el('#wg-body').hidden=!on;
             el('#wg-address').textContent=status.endpoint+':51820 UDP · '+(status.panel_url?'VPN paneli '+status.panel_url:(status.vpn_ip?'VPN paneli http://'+status.vpn_ip+':3000':'VPN paneli aktivdir'));
@@ -112,7 +113,10 @@ function mountWireGuard(container) {
                 const del=document.createElement('button');
                 del.className='btn btn-secondary';
                 del.textContent='Girişi ləğv et';
-                del.onclick=()=>{if(confirm(p.name+' üçün giriş ləğv edilsin?')) update({op:'revoke',id:p.id});};
+                del.onclick=async ()=>{
+                    if(await showConfirmModal({title:'Girişi ləğv et', type:'danger', confirmText:'Girişi ləğv et',
+                        message:p.name+' üçün giriş ləğv edilsin?'})) update({op:'revoke',id:p.id});
+                };
                 row.append(p.name+' · '+p.ip+' · '+(p.last?'Son əlaqə '+new Date(p.last*1000).toLocaleString():'Bağlantı gözlənilir'),del);
                 peers.append(row);
             }

@@ -19,6 +19,8 @@ const pp = require(process.env.PUPPETEER_PATH);
   await click('.nav-btn[onclick*="plugins-modal"]');
   await click('#gateway-install');
   const gate=()=>page.evaluate(async()=> (await fetch('/_gateway_check')).status);
+  await page.addScriptTag({path:require('node:path').join(__dirname,'legacy_gateway_form.js')});
+  await page.evaluate(() => showGatewayDemo(document.querySelector('.gw-prov-card')));
   await page.waitForSelector('#gateway-demo button');
   assert.equal(await gate(),403);
   await click('#gateway-demo button');

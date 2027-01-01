@@ -74,7 +74,32 @@ retry={}
 def run(*args,timeout=12):
     return subprocess.run(args,capture_output=True,text=True,timeout=timeout,check=True).stdout
 
-def validate(slug,health,revision):
+# Separate socket for the host's TLS proxy. No new public Docker ports.
+CF_LISTEN = '    listen unix:/etc/letsencrypt/public-routes/md-zone.sock'
+CF_DEFAULT = 'server {\n' + CF_LISTEN + ' default_server;\n    server_name _;\n    return 421;\n}'
+
+def cloudflare_zone():
+    marker = ROOT / 'cloudflare.zone'
+    if not marker.is_file():
+        return ''
+    zone = marker.read_text(encoding='utf-8').strip()
+    if len(zone) > 190 or not re.fullmatch(r'(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}', zone):
+        return ''
+    return zone
+
+def zone_site(text, host):
+    # Keep the normal auth_request, passive stats and failure handling.
+    start = text.index('    listen 443 ssl;')
+    tail = text[text.index('    access_log '):]
+    return (text[:start] + CF_LISTEN + f';\n    server_name {host};\n'
+            '    set_real_ip_from unix:;\n    real_ip_header X-Real-IP;\n'
+            f'    if ($host != {host}) {{ return 421; }}\n' + tail)
+
+def validate(slug,health,revision,zone=''):
+    if '.' in slug:
+        slug, domain = slug.split('.',1)
+        if not zone or domain != zone or slug.startswith('md-'):
+            return False
     return (slug not in RESERVED_SLUGS and
             re.fullmatch('[a-z][a-z0-9-]{1,30}[a-z0-9]',slug) and
             re.fullmatch(r'/[a-zA-Z0-9/_.-]{0,95}',health) and '..' not in health and '//' not in health
@@ -173,20 +198,73 @@ def resolve_nginx_ip():
     if override:return override
     return discover_container_ip(NGINX_CONTAINER)
 
+def private_docker_target(name, port, gateway, container_port=None):
+    # Only publish the named application's declared Docker binding. The host
+    # firewall can (and should) reject hairpin requests to the bridge address.
+    cport = container_port if isinstance(container_port, int) and 1 <= container_port <= 65535 else port
+    if not remote.target_ok(name,port,local=True) or name in (CONTROL_CONTAINER,NGINX_CONTAINER):
+        return ''
+    try:
+        fmt = '{{json .NetworkSettings}}'
+        net = json.loads(run('docker','inspect','--type','container','--format',fmt,name,timeout=5))
+        ip = _valid_ipv4((net['Networks'].get(VPN_NETWORK) or {}).get('IPAddress'))
+        bindings = net['Ports'].get(str(cport)+'/tcp') or []
+        if (ip and ip != gateway and ipaddress.IPv4Address(ip).is_private
+                and any(b.get("HostPort")==str(port) and b.get("HostIp") in
+                        ('127.0.0.1','0.0.0.0',gateway) for b in bindings)):
+            return f'{ip}:{cport}'
+    except (subprocess.SubprocessError, OSError, KeyError, ValueError, AttributeError, TypeError):
+        pass
+    return ''
+
+_LOCAL_TARGET_META = {}
+
 def targets(db,wanted):
+    _LOCAL_TARGET_META.clear()
     result=load_samples()
     bridge_gw=discover_bridge_gateway()
     allowed_hosts={'0.0.0.0'}
     if bridge_gw:allowed_hosts.add(bridge_gw)
-    # Only deployed Docker applications on this host, matching both name and published port.
-    rows=db.execute("SELECT a.id,a.name,a.port FROM applications a JOIN servers s ON s.id=a.server_id WHERE s.ip IN ('local','localhost','127.0.0.1')")
-    for ident,name,port in rows:
-        if ident not in wanted or not remote.target_ok(name,port,local=True):continue
-        try:
-            bindings=run('docker','port',name,f'{port}/tcp').splitlines()
-            if bridge_gw and any(f'{host}:{port}' in bindings for host in allowed_hosts):
-                result[ident]=f'{bridge_gw}:{port}'
-        except subprocess.SubprocessError:pass
+    cols={r[1] for r in db.execute('PRAGMA table_info(applications)').fetchall()}
+    name_expr="COALESCE(NULLIF(a.active_container_name, ''), a.name)" if 'active_container_name' in cols else 'a.name'
+    port_expr='COALESCE(a.active_host_port, a.port)' if 'active_host_port' in cols else 'a.port'
+    if 'active_container_port' in cols and 'container_port' in cols:
+        cport_expr='COALESCE(a.active_container_port, a.container_port, a.port)'
+    elif 'container_port' in cols:
+        cport_expr='COALESCE(a.container_port, a.port)'
+    else:
+        cport_expr='a.port'
+    status_clause="AND COALESCE(a.status, '') NOT IN ('stopped', 'deleting', 'delete_failed')" if 'status' in cols else ''
+    has_pending_cols = {'pending_container_name', 'pending_host_port'}.issubset(cols)
+    if has_pending_cols:
+        pcport_expr = 'COALESCE(a.pending_container_port, a.container_port, a.port)' if 'pending_container_port' in cols and 'container_port' in cols else 'a.port'
+        pending_select = f", a.pending_container_name, a.pending_host_port, {pcport_expr}"
+    else:
+        pending_select = ', NULL, NULL, NULL'
+    pending_select += ", a.pending_deploy_id" if "pending_deploy_id" in cols else ", NULL"
+    # Only deployed Docker applications on this host, matching active serving version snapshot (or staged pending candidate).
+    rows=db.execute(f"SELECT a.id,{name_expr},{port_expr},{cport_expr}{pending_select} FROM applications a JOIN servers s ON s.id=a.server_id WHERE s.ip IN ('local','localhost','127.0.0.1') {status_clause}")
+    for ident,name,port,cport,p_name,p_port,p_cport,deploy in rows:
+        if ident not in wanted: continue
+        for n,hp,cp,attempt in ((name,port,cport,None),(p_name if deploy else None,p_port,p_cport,deploy)):
+            if not n or not remote.target_ok(n,hp,local=True):
+                continue
+            cp = cp if isinstance(cp,int) and 1 <= cp <= 65535 else hp
+            address = None
+            if (ROOT/'split-edge').is_file():
+                address = private_docker_target(n,hp,bridge_gw,container_port=cp)
+            else:
+                try:
+                    bindings=run('docker','port',n,f'{cp}/tcp').splitlines()
+                    if bridge_gw and any(f'{host}:{hp}' in bindings for host in allowed_hosts):
+                        address=f'{bridge_gw}:{hp}'
+                except subprocess.SubprocessError: pass
+            if address:
+                meta = dict(container_name=n,host_port=hp,container_port=cp,deploy_id=attempt)
+                if attempt and ident in _LOCAL_TARGET_META:
+                    meta['fallback'] = (result[ident], _LOCAL_TARGET_META[ident])
+                result[ident] = address
+                _LOCAL_TARGET_META[ident] = meta
     result.update(remote.reconcile(db,wanted))
     return result
 
@@ -508,11 +586,93 @@ def read_routes(db, local=False):
     ''').fetchall()
 
 
+def edge_connected():
+    # Inspect the restricted SSH session locally. Do not poll project URLs.
+    try:
+        return bool(run("pgrep","-u","mdrelay","-x","sshd|sshd-session",timeout=2).strip())
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+# Only probe staged targets, once per attempt, route and destination.
+_attempt_checks = {}
+
+def verify_staged(db, apps, routes, secrets):
+    cols = {r[1] for r in db.execute('PRAGMA table_info(applications)')}
+    prepared = {}
+    if not {'pending_health_path','pending_health_expected'} <= cols:
+        return prepared
+    seen = set()
+    for ident,attempt,path,expected in db.execute("SELECT id,pending_deploy_id,pending_health_path,pending_health_expected FROM applications WHERE pending_deploy_id IS NOT NULL"):
+        metadata = remote.active_meta if ident in remote.active_meta else _LOCAL_TARGET_META
+        meta = metadata.get(ident)
+        if not meta or meta.get('deploy_id') != attempt or ident not in apps:
+            continue
+        codes = {}
+        for slug,primary,secondary,_,revision in routes:
+            if ident not in (primary,secondary): continue
+            key = (ident,attempt,slug,revision,apps[ident],path)
+            seen.add(key)
+            if key not in _attempt_checks:
+                host = slug if '.' in slug else slug+'.'+SUFFIX
+                if path and re.fullmatch(r'/[a-zA-Z0-9/_.?=&-]*',path) and re.fullmatch(r'[a-zA-Z0-9.-]+',host):
+                    _attempt_checks[key] = probe(apps[ident],path,secrets.get(ident),host)
+                else:
+                    _attempt_checks[key] = ''
+            code = _attempt_checks[key]
+            codes[slug] = int(code) if code.isdecimal() else 0
+        meta['http'] = codes
+        def accepted(code):
+            if not 100 <= code < 500: return False
+            if expected == '2xx': return 200 <= code < 300
+            if re.fullmatch(r'[1-4][0-9]{2}-[1-4][0-9]{2}', expected or ''):
+                lo,hi = map(int,expected.split('-'))
+                return lo <= code <= hi
+            return str(code) in (expected or '').split(',')
+        # Preflight is private. Public traffic stays on V1 until active_* is committed.
+        if 'fallback' in meta:
+            apps[ident],metadata[ident] = meta['fallback']
+        else:
+            apps.pop(ident,None)
+            metadata.pop(ident,None)
+        if codes and all(map(accepted,codes.values())):
+            prepared[ident] = meta
+            tunnel = remote.pending_links.get(ident)
+            if tunnel and tunnel.signature == meta.get('signature'):
+                tunnel.http_ready = True
+        else:
+            remote.errors[ident] = 'Yeni versiya HTTP yoxlamasından keçmədi.'
+    for key in set(_attempt_checks)-seen:
+        _attempt_checks.pop(key)
+    return prepared
+
+def check_new_forward(ident, address, secret, host, health):
+    # MD_BOUND checks Docker port mapping only. sshd may still deny forwarding.
+    # Verify an actual response once per new socket, never on every sync.
+    tunnel = remote.links.get(ident)
+    if not tunnel or tunnel.address != address or not hasattr(tunnel, 'proc'):
+        return True
+    if getattr(tunnel, 'http_ready', False):
+        return True
+    status = probe(address,health,secret,host)
+    if status.isdecimal():
+        tunnel.http_ready = True
+        return True
+    remote.errors[ident] = 'Docker portu təyin edilib, amma SSH tunelindən HTTP cavabı alınmadı. Port yönləndirmə icazəsini və tətbiqi yoxlayın.'
+    return False
+
 def sync():
+    split = (ROOT/'split-edge').is_file()
     state_data=load_state()
     with closing(sqlite3.connect(DB,uri=True,timeout=3)) as db:
+        db.execute("BEGIN")
+        retiring = [row[0] for row in db.execute("SELECT deploy_id FROM gateway_cleanup")] if db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='gateway_cleanup'").fetchone() else []
         on=db.execute("SELECT installed FROM plugins WHERE id='mastergateway'").fetchone()==(1,)
         routes = read_routes(db) if on else []
+        if split:
+            # Never request ACME, direct listeners or legacy routes on this host.
+            expected = cloudflare_zone()
+            routes = [row for row in routes if expected and row[0].partition('.')[2] == expected]
         wanted={i for row in routes for i in row[1:3] if i}
         local_ports = None
         if os.environ.get('MD_LOOPBACK_BRIDGE') == '1':
@@ -529,8 +689,20 @@ def sync():
                 if ident not in apps:continue
                 try:secrets[ident]=remote.secret_for(env)
                 except ValueError:apps.pop(ident,None)
+        candidates = verify_staged(db, apps, routes, secrets)
+        for slug, primary, secondary, health, _ in routes:
+            if not re.fullmatch(r'[a-zA-Z0-9.-]+',slug) or not re.fullmatch(r'/[a-zA-Z0-9/_.-]{0,95}',health):
+                continue
+            host = slug if '.' in slug else slug+'.'+SUFFIX
+            for ident in (primary,secondary):
+                if ident in apps and not check_new_forward(ident,apps[ident],secrets.get(ident),host,health):
+                    apps.pop(ident)
     edges=edge_settings()
-    funnel_enabled = on and (ROOT/'funnel.enabled').is_file()
+    prepared = cloudflare_zone() if on else ''
+    confirmation = ROOT / 'cloudflare.confirmed'
+    zone = prepared if (prepared and confirmation.is_file() and
+                        confirmation.read_text(encoding='utf-8').strip()==prepared) else ''
+    funnel_enabled = on and not split and (ROOT/'funnel.enabled').is_file()
     if funnel_enabled and os.environ.get('MD_GATEWAY_AUTOREPAIR') == '1':
         import host_bridge
         host_bridge.recover(run)
@@ -559,8 +731,8 @@ def sync():
     locations=[]
     route_endpoints={}
     for slug,primary,secondary,health,revision in routes:
-        if not validate(slug,health,revision):continue
-        host=slug+'.'+SUFFIX
+        if not validate(slug,health,revision,zone):continue
+        host=slug if '.' in slug else slug+'.'+SUFFIX
         port=next((p for p in funnel.PORTS if slug==f'md-funnel-{p}'),None)
         path=slug.startswith('md-path-')
         edge=shared if path else ports.get(port) if port else edges.get(slug)
@@ -580,14 +752,16 @@ def sync():
     periodic_enabled=health_probes_enabled()
     report={}
     configs=["""log_format md_public_v2 'MDPUB2 $server_name $time_iso8601 $status $body_bytes_sent $request_time "$upstream_addr" "$upstream_status"';"""]
+    if prepared:
+        configs.append(CF_DEFAULT)
     for fp in sorted(ports):
         configs.append(f"""log_format md_funnel_{fp} 'MDPUB2 md-funnel-{fp} $time_iso8601 $status $body_bytes_sent $request_time "$upstream_addr" "$upstream_status"';""")
     with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
         checks=[]
         auth_upstream=None
         for slug,primary,secondary,health,revision in routes:
-            if not validate(slug,health,revision):continue
-            host=slug+'.'+SUFFIX
+            if not validate(slug,health,revision,zone):continue
+            host=slug if '.' in slug else slug+'.'+SUFFIX
             a,b=apps.get(primary),apps.get(secondary)
             r=dict(active=False,pending=False,message='İşləyən konteyner və port tapılmadı',main='—',backup='—',route_status=None,served_by='idle',count=0,bytes=0,errors=0,log=[],status_source='idle',last_ok_at=None,last_seen_at=None,checked_at=None,check_pending=False)
             report[slug]=r
@@ -602,7 +776,9 @@ def sync():
             edge=shared if path else ports[port] if port else edges.get(slug)
             metrics_key=_route_metrics_key(slug,path,port,edge,host)
             r['revision']=revision
-            if edge:r['hostname']=edge
+            if '.' in slug:
+                r['hostname'] = host
+            elif edge:r['hostname']=edge
             if metrics_key in stats:
                 st=stats[metrics_key]
                 r.update(
@@ -621,9 +797,11 @@ def sync():
             if not a and not b:
                 if primary in remote.errors:
                     r.update(message=remote.errors[primary],pending=True)
-                state='ready' if edge else (certificate(host) if (CERT/'live'/host/'fullchain.pem').is_file() else 'none')
+                state='ready' if edge or '.' in slug else (certificate(host) if (CERT/'live'/host/'fullchain.pem').is_file() else 'none')
                 if state=='ready':
-                    if path:
+                    if '.' in slug:
+                        configs.append(zone_site(render_unavailable(host,revision), host))
+                    elif path:
                         configs.append(funnel.path_site(render_unavailable(host,revision),shared,slug,revision,locations))
                     elif port:
                         configs.append(funnel.render(render_unavailable(host,revision),port,edge))
@@ -655,13 +833,22 @@ def sync():
                 if manual_prev and manual_prev.get('revision')==revision:
                     r.update(main=manual_prev.get('main','—'),backup=manual_prev.get('backup','—'),checked_at=manual_prev.get('checked_at'),status_source='manual')
 
-            state='ready' if edge else certificate(host)
+            state='ready' if edge or '.' in slug else certificate(host)
             if state=='ready':
                 if auth_upstream is None:
                     auth_upstream=resolve_auth_upstream()
                 a=authorized_target(a,secrets.get(primary),revision,'p',configs)
                 b=authorized_target(b,secrets.get(secondary),revision,'b',configs)
-                if path:
+                if '.' in slug:
+                    site = zone_site(render(host,revision,a,b,auth_upstream=auth_upstream), host)
+                    if split:
+                        # A paused or reassigned slug must not serve an old cached asset.
+                        site = site.replace('    recursive_error_pages on;', '    recursive_error_pages on;\n'
+                            '    proxy_hide_header Cache-Control;\n    proxy_hide_header CDN-Cache-Control;\n'
+                            '    proxy_hide_header Cloudflare-CDN-Cache-Control;\n'
+                            '    add_header Cache-Control "private, no-store" always;')
+                    configs.append(site)
+                elif path:
                     configs.append(funnel.path_site(render(host,revision,a,b,auth_upstream=auth_upstream),shared,slug,revision,locations))
                     if (primary,secondary) in full_sites:
                         locations.append(funnel.landing_redirect(shared, slug, full_sites[primary,secondary]))
@@ -670,6 +857,30 @@ def sync():
                 else:
                     configs.append(render(host,revision,a,b,edge,auth_upstream=auth_upstream))
                 r.update(active=True)
+                for role,ident in (('active',primary),('backup',secondary)):
+                    if ident in candidates:
+                        candidate = candidates[ident]
+                        r.setdefault('prepared',{})[role] = dict(
+                            app_id=ident, deploy_id=candidate['deploy_id'],
+                            container_name=candidate['container_name'], host_port=candidate['host_port'],
+                            container_port=candidate['container_port'], http=candidate['http'].get(slug))
+                p_meta = remote.active_meta.get(primary) or _LOCAL_TARGET_META.get(primary)
+                if p_meta and primary in apps:
+                    r['active_app_id'] = primary
+                    r['active_deploy_id'] = p_meta.get('deploy_id')
+                    r['active_http'] = p_meta.get('http',{}).get(slug)
+                    r['active_container_name'] = p_meta.get('container_name')
+                    r['active_host_port'] = p_meta.get('host_port')
+                    r['active_container_port'] = p_meta.get('container_port')
+                if secondary:
+                    b_meta = remote.active_meta.get(secondary) or _LOCAL_TARGET_META.get(secondary)
+                    if b_meta and secondary in apps:
+                        r['backup_app_id'] = secondary
+                        r['backup_deploy_id'] = b_meta.get('deploy_id')
+                        r['backup_http'] = b_meta.get('http',{}).get(slug)
+                        r['backup_container_name'] = b_meta.get('container_name')
+                        r['backup_host_port'] = b_meta.get('host_port')
+                        r['backup_container_port'] = b_meta.get('container_port')
                 if primary in remote.errors or secondary in remote.errors:
                     r.update(pending=True,message=remote.errors.get(primary) or remote.errors.get(secondary))
                 elif r['status_source']=='traffic':
@@ -687,7 +898,13 @@ def sync():
             if edge:
                 configs.append('server { listen 443 ssl; server_name '+slug+'.'+SUFFIX+'; ssl_reject_handshake on; return 444; }')
         if shared:configs.insert(0,funnel.path_server(shared,locations))
-        apply('\n'.join(configs))
+        try:
+            apply('\n'.join(configs))
+        except Exception:
+            remote.rollback_handover()
+            raise
+        else:
+            remote.commit_handover()
         for slug,r,manual_due,req_at,revision,a_fut,b_fut in checks:
             main_res,backup_res=a_fut.result(),b_fut.result()
             now_ts=time.strftime('%Y-%m-%dT%H:%M:%S+00:00',time.gmtime())
@@ -707,9 +924,13 @@ def sync():
                 else:
                     r['message']='HTTPS aktivdir'
     save_state(state_data)
+    if split and not edge_connected():
+        zone = ''
+        for item in report.values():
+            item.update(active=False,pending=True,message='Gateway bağlantısı bərpa olunur…')
     peer=discover_container_ip(NGINX_CONTAINER)
     atomic(ROOT/'report/nginx-peer', f'{int(time.time())} {peer}')
-    atomic(ROOT/'report/status.json',json.dumps(dict(time=int(time.time()),routes=report,local_ports=local_ports,suffix=SUFFIX,funnel={'available':sorted(ports),'shared':shared},probes_enabled=periodic_enabled),ensure_ascii=False))
+    atomic(ROOT/'report/status.json',json.dumps(dict(time=int(time.time()),cleanup=retiring,routes=report,local_ports=local_ports,cloudflare_zone=zone,cloudflare_prepared=prepared,suffix=SUFFIX,funnel={'available':sorted(ports),'shared':shared},probes_enabled=periodic_enabled),ensure_ascii=False))
 
 if __name__=='__main__':
     for path in remote.SOCKETS.glob('*.sock'):

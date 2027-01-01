@@ -8,6 +8,7 @@ use tower_http::services::ServeDir;
 
 pub mod applications;
 pub mod auth;
+pub mod build_plan;
 pub mod gateway;
 mod backups;
 #[cfg(debug_assertions)]
@@ -108,7 +109,12 @@ impl AppState {
 }
 
 pub async fn perform_docker_login(token: &str) {
-    let _ = perform_docker_login_with_program("docker", "kral14", token).await;
+    let user = std::env::var("MD_REGISTRY_USER")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "x-access-token".to_string());
+    let _ = perform_docker_login_with_program("docker", &user, token).await;
 }
 
 pub async fn perform_docker_login_with_program(

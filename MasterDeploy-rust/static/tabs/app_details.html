@@ -137,18 +137,21 @@
                 <div id="subtab-overview" class="subtab-content active"
                     style="display: block; flex: 1; min-height: 0; overflow-y: auto;">
                     <details class="section-card" id="gateway-panel" ontoggle="if(this.open) refreshGateways()">
-                        <summary style="cursor:pointer;padding:14px;font-weight:600">Gateway qoş · MasterGateway HTTPS</summary>
+                        <summary style="cursor:pointer;padding:14px;font-weight:600">MasterGateway · Layihə linkləri</summary>
                         <div style="padding:0 14px 14px">
                             <div id="app-public-gateway"></div>
-                            <p id="gateway-message" role="status"></p>
-                            <form hidden id="gateway-form" onsubmit="saveGateway(event)">
-                                <div style="display:flex;gap:12px;align-items:end;flex-wrap:wrap">
-                                    <label>Ehtiyat nüsxə (istəyə bağlı)<select id="gateway-secondary" disabled></select></label>
-                                    <label>Yerli port<input type="number" id="gateway-port" min="18000" max="18999" required></label>
-                                    <button class="btn btn-primary" type="submit">Qoş</button>
-                                </div>
-                            </form>
-                            <div id="gateway-list"></div>
+                            <details id="gateway-local" ontoggle="if(this.open) refreshLocalGateways()">
+                                <summary>Əlavə seçimlər · yerli port</summary>
+                                <p id="gateway-message" role="status"></p>
+                                <form hidden id="gateway-form" onsubmit="saveGateway(event)">
+                                    <div style="display:flex;gap:12px;align-items:end;flex-wrap:wrap">
+                                        <label>Ehtiyat nüsxə (istəyə bağlı)<select id="gateway-secondary" disabled></select></label>
+                                        <label>Yerli port<input type="number" id="gateway-port" min="18000" max="18999" required></label>
+                                        <button class="btn btn-primary" type="submit">Qoş</button>
+                                    </div>
+                                </form>
+                                <div id="gateway-list"></div>
+                            </details>
                         </div>
                     </details>
                     <!-- Project Info Card -->
@@ -327,14 +330,36 @@
                                 <div class="form-group uc-seg-row">
                                     <label data-i18n="appSettings.buildType">Build növü</label>
                                     <div class="uc-segmented" role="group" aria-label="Build növü">
-                                        <button type="button" id="settings-bp-btn" class="source-btn uc-seg-btn active"
-                                            onclick="settingsSelectBuild('buildpack')" aria-pressed="true">
+                                        <button type="button" id="settings-auto-btn" class="source-btn uc-seg-btn active"
+                                            onclick="settingsSelectBuild('auto')" aria-pressed="true">
+                                            <i data-lucide="sparkles"></i><span>Avtomatik</span></button>
+                                        <button type="button" id="settings-bp-btn" class="source-btn uc-seg-btn"
+                                            onclick="settingsSelectBuild('buildpack')" aria-pressed="false">
                                             <i data-lucide="package"></i><span>Buildpack</span></button>
                                         <button type="button" id="settings-df-btn" class="source-btn uc-seg-btn"
                                             onclick="settingsSelectBuild('dockerfile')" aria-pressed="false">
                                             <i data-lucide="container"></i><span>Dockerfile</span></button>
                                     </div>
                                 </div>
+                                <div class="uc-grid-2">
+                                    <div class="form-group">
+                                        <label for="settings-build-context">Yığım konteksti</label>
+                                        <input type="text" id="settings-build-context" class="uc-mono" placeholder=". və ya server">
+                                    </div>
+                                    <div class="form-group">
+                                        <label for="settings-service-kind">Xidmət növü</label>
+                                        <select id="settings-service-kind">
+                                            <option value="web">Web (HTTP + Link)</option>
+                                            <option value="worker">Worker (Arxa fon)</option>
+                                            <option value="job">Job (Birdəfəlik)</option>
+                                        </select>
+                                    </div>
+                                </div>
+                                <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:6px;flex-wrap:wrap;">
+                                    <button type="button" id="btn-settings-analyze-plan" class="btn btn-secondary btn-xs" onclick="if (typeof runSettingsBuildPlanAnalysis === 'function') runSettingsBuildPlanAnalysis()">Yığım planını analiz et</button>
+                                    <span id="settings-readiness-badge" style="font-size:11px;color:var(--text-secondary);"></span>
+                                </div>
+                                <div id="settings-plan-card" style="display:none;background:rgba(15,23,42,0.55);border:1px solid rgba(56,189,248,0.28);border-radius:6px;padding:8px 10px;font-size:11.5px;color:#e2e8f0;margin-bottom:8px;line-height:1.4;"></div>
                                 <div id="settings-bp-fields" class="uc-grid-2">
                                     <div class="form-group">
                                         <label for="settings-build-command">Build command</label>
@@ -405,8 +430,12 @@
                                 style="display: none; flex-direction: column; padding: 1.2rem; border-top: 1px solid var(--card-border);">
                                 <div class="uc-res-grid">
                                     <div class="form-group uc-res-field">
-                                        <label for="settings-port"><span data-i18n="ui.1">Daxili Port</span></label>
+                                        <label for="settings-port"><span data-i18n="ui.1">Host Portu</span></label>
                                         <input type="number" id="settings-port" class="uc-mono" placeholder="8080">
+                                    </div>
+                                    <div class="form-group uc-res-field">
+                                        <label for="settings-container-port">Konteyner Portu</label>
+                                        <input type="number" id="settings-container-port" class="uc-mono" placeholder="Host ilə eyni">
                                     </div>
                                     <div class="form-group uc-res-field">
                                         <label for="settings-memory-limit">RAM limiti</label>
@@ -415,6 +444,16 @@
                                     <div class="form-group uc-res-field">
                                         <label for="settings-cpu-limit">CPU limiti</label>
                                         <input type="text" id="settings-cpu-limit" class="uc-mono" placeholder="Limitsiz (0.5, 1.0)">
+                                    </div>
+                                </div>
+                                <div class="uc-grid-2" style="margin-top:6px;">
+                                    <div class="form-group">
+                                        <label for="settings-health-path">Sağlamlıq yolu</label>
+                                        <input type="text" id="settings-health-path" class="uc-mono" placeholder="/api/health">
+                                    </div>
+                                    <div class="form-group">
+                                        <label for="settings-health-expected">Gözlənilən kod</label>
+                                        <input type="text" id="settings-health-expected" class="uc-mono" placeholder="2xx">
                                     </div>
                                 </div>
                             </div>

@@ -706,6 +706,13 @@ async fn test_command_injection_rejection_at_creation_and_boundary() {
             auto_deploy_enabled: None,
             auto_deploy_interval: None,
             auto_deploy_timeout: None,
+            container_port: None,
+            build_context: None,
+            health_path: None,
+            health_expected_status: None,
+            service_kind: None,
+            build_mode: None,
+            registry_username: None,
         };
 
         let res = applications::create_application(State(state.clone()), Json(input)).await;

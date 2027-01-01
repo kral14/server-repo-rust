@@ -18,6 +18,14 @@ pub async fn for_app(db: &sqlx::SqlitePool, id: &str) -> Option<String> {
     sqlx::query_scalar::<_,Option<String>>("SELECT CASE WHEN a.github_profile IS NULL THEN (SELECT value FROM settings WHERE key='github_token') ELSE p.token END FROM applications a LEFT JOIN github_profiles p ON p.id=a.github_profile WHERE a.id=?")
         .bind(id).fetch_one(db).await.ok().flatten()
 }
+pub async fn for_profile(db: &sqlx::SqlitePool, profile: Option<&str>) -> Option<String> {
+    match profile.map(str::trim).filter(|s| !s.is_empty() && *s != "default") {
+        Some(pid) => sqlx::query_scalar::<_, String>("SELECT token FROM github_profiles WHERE id=?")
+            .bind(pid).fetch_optional(db).await.ok().flatten(),
+        None => sqlx::query_scalar::<_, String>("SELECT value FROM settings WHERE key='github_token'")
+            .fetch_optional(db).await.ok().flatten().filter(|t| !t.trim().is_empty()),
+    }
+}
 pub async fn profiles(State(s): State<AppState>) -> Result<Response, ErrResp> {
     let rows:Vec<(String,String,String)>=sqlx::query_as("SELECT id,label,token FROM github_profiles UNION ALL SELECT 'default','Əsas profil',value FROM settings WHERE key='github_token' AND trim(value)!='' ORDER BY 2")
         .fetch_all(&s.db).await.map_err(|_|DB)?;

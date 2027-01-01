@@ -942,19 +942,19 @@ async function deleteBackgroundActivityLogsPrompt() {
     const isDateFiltered = _bgSelectedDate && _bgSelectedDate !== 'all';
     let deleteUrl = '/api/activity-logs';
 
-    if (isDateFiltered) {
-        const choice = confirm(`🗑️ LOQLARI SİLMƏK:\n\n'OK' (Bəli) — Yalnız seçilmiş günün (${_bgSelectedDate}) loqlarını sil.\n'Cancel' (İmtina) — Əməliyyatı ləğv et.\n\n(Bütün 30 günlük loqları silmək üçün Tarix filtrini 'Bütün Günlər' rejiminə keçirin).`);
-        if (!choice) return;
-        deleteUrl = `/api/activity-logs?date=${encodeURIComponent(_bgSelectedDate)}`;
-    } else {
-        const choice = confirm(`⚠️ DİQQƏT: Bütün 1 aylıq fəaliyyət loqlarını TAMAMİLƏ silmək istədiyinizdən əminsiniz?\n\nBu əməliyyat geri qaytarıla bilməz!`);
-        if (!choice) return;
-    }
+    const date = _bgSelectedDate;
+    if (!await showConfirmModal({
+        title: 'Fəaliyyət loqlarını sil',
+        message: isDateFiltered ? `Yalnız ${date} tarixinə aid loqlar silinsin?` : 'Son 30 günün bütün fəaliyyət loqları silinsin?',
+        warning: 'Bu əməliyyatı geri qaytarmaq mümkün deyil.',
+        type: 'danger', confirmText: 'Sil'
+    })) return;
+    if (isDateFiltered) deleteUrl += '?date=' + encodeURIComponent(date);
 
     try {
         const res = await fetch(deleteUrl, { method: 'DELETE' });
         if (res.ok) {
-            alert(isDateFiltered ? `✅ '${_bgSelectedDate}' tarixinə aid loqlar təmizləndi.` : `✅ Bütün fəaliyyət loqları təmizləndi.`);
+            alert(isDateFiltered ? `✅ '${date}' tarixinə aid loqlar təmizləndi.` : `✅ Bütün fəaliyyət loqları təmizləndi.`);
             if (isDateFiltered) _bgSelectedDate = 'all';
             loadBackgroundActivityLogs();
         } else {

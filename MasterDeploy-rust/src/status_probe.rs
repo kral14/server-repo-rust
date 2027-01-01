@@ -500,8 +500,10 @@ impl StatusProbeManager {
         if app.status == "deploying"
             || app.status == "building"
             || app.status == "queued"
+            || app.status == "deleting"
+            || app.status == "delete_failed"
             || app.status_checking == Some(true)
-            || crate::utils::validate_docker_name(&app.name).is_err()
+            || crate::utils::validate_docker_name(app.effective_container_name()).is_err()
         {
             return;
         }
@@ -548,7 +550,7 @@ impl StatusProbeManager {
         if app.status == "deploying"
             || app.status == "building"
             || app.status == "queued"
-            || crate::utils::validate_docker_name(&app.name).is_err()
+            || crate::utils::validate_docker_name(app.effective_container_name()).is_err()
         {
             self.populate_freshness_fields(&mut app).await;
             return Ok(app);
@@ -577,6 +579,9 @@ impl StatusProbeManager {
             .await
             .map_err(|e| (axum::http::StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
             .ok_or((axum::http::StatusCode::NOT_FOUND, "Application not found".to_string()))?;
+        if updated.status == "deleting" {
+            return Err((axum::http::StatusCode::NOT_FOUND, "Application is being deleted".to_string()));
+        }
 
         self.populate_freshness_fields(&mut updated).await;
 
@@ -906,10 +911,13 @@ impl StatusProbeManager {
             _ => return ProbeFinishOutcome::Cancelled,
         };
 
+        let target_container = app.effective_container_name();
         if app.status == "deploying"
             || app.status == "building"
             || app.status == "queued"
-            || crate::utils::validate_docker_name(&app.name).is_err()
+            || app.status == "deleting"
+            || app.status == "delete_failed"
+            || crate::utils::validate_docker_name(target_container).is_err()
         {
             return ProbeFinishOutcome::Completed;
         }
@@ -953,8 +961,8 @@ impl StatusProbeManager {
         record_peak(&self.peak_ssh_probes, cur);
 
         let cmd = format!(
-            "sudo docker inspect -f '{{{{if .State.Restarting}}}}restarting{{{{else}}}}{{{{.State.Running}}}}{{{{end}}}}' {} 2>/dev/null || echo 'false'",
-            crate::utils::shell_escape(&app.name)
+            "sudo docker inspect -f '{{{{if .State.Restarting}}}}restarting{{{{else if .State.Running}}}}{{{{if .State.Health}}}}{{{{.State.Health.Status}}}}{{{{else}}}}running{{{{end}}}}{{{{else}}}}false{{{{end}}}}' {} 2>/dev/null || echo 'false'",
+            crate::utils::shell_escape(target_container)
         );
 
         let started = Instant::now();
@@ -988,19 +996,29 @@ impl StatusProbeManager {
         match probe_res {
             Ok((0, stdout, stderr)) => {
                 let trimmed = stdout.trim();
-                // Docker keeps Running=true during restart backoff.
+                // Docker keeps Running=true during restart backoff or unhealthy HEALTHCHECK.
                 let state = match trimmed {
-                    "true" => Some("running"),
+                    "true" | "running" | "healthy" => Some("running"),
+                    "starting" => Some("starting"),
+                    "unhealthy" => Some("unhealthy"),
                     "false" => Some("stopped"),
                     "restarting" => Some("restarting"),
                     _ => None,
                 };
                 if let Some(next_status) = state {
-                    let upd = sqlx::query(
+                    // Preserve previous runtime_error when only bare container liveness is checked (don't hide HTTP errors)
+                    let clear_err_clause = if trimmed == "healthy" {
+                        ", runtime_error = NULL"
+                    } else {
+                        ""
+                    };
+                    let sql = format!(
                         "UPDATE applications \
-                         SET status = ?, runtime_status = ?, runtime_checked_at = ?, runtime_error = NULL, runtime_latency_ms = ? \
-                         WHERE id = ? AND COALESCE(deploy_generation, 0) = ? AND status NOT IN ('building', 'deploying', 'queued')"
-                    )
+                         SET status = ?, runtime_status = ?, runtime_checked_at = ?{}, runtime_latency_ms = ? \
+                         WHERE id = ? AND COALESCE(deploy_generation, 0) = ? AND status NOT IN ('building', 'deploying', 'queued')",
+                        clear_err_clause
+                    );
+                    let upd = sqlx::query(&sql)
                     .bind(next_status)
                     .bind(next_status)
                     .bind(&checked_at)

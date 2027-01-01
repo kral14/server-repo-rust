@@ -290,7 +290,7 @@
         <div class="modal-card">
             <h2>🐱 GitHub Bağlantısı</h2>
             <p style="color: var(--text-secondary); font-size: 0.9rem; margin-bottom: 1.5rem; line-height: 1.4;">
-                DeployMaster-a özəl və ümumi repozitoriyalarınızı gətirmək üçün GitHub Personal Access Token (PAT) daxil
+                MasterDeploy-a özəl və ümumi repozitoriyalarınızı gətirmək üçün GitHub Personal Access Token (PAT) daxil
                 edin.
             </p>
 
@@ -445,10 +445,10 @@
     </div>
 
     <!-- Custom Confirm Card Modal -->
-    <div id="confirm-card-modal"
-        style="display:none; position:fixed; top:0; left:0; width:100%; height:100%; background:rgba(0,0,0,0.7); z-index:9998; align-items:center; justify-content:center; backdrop-filter:blur(6px);">
+    <dialog id="confirm-card-modal" aria-labelledby="confirm-card-title" aria-describedby="confirm-card-body"
+        style="display:none; position:fixed; inset:0; margin:0; padding:0; border:0; max-width:100%; max-height:100%; color:inherit; overflow-wrap:anywhere; width:100%; height:100%; background:rgba(0,0,0,0.7); z-index:9998; align-items:center; justify-content:center; backdrop-filter:blur(6px);">
         <div
-            style="background: var(--card-bg); border: 1px solid var(--card-border); border-radius: 16px; padding: 28px; max-width: 440px; width: 90%; box-shadow: 0 20px 60px rgba(0,0,0,0.5);">
+            style="background: var(--card-bg); border: 1px solid var(--card-border); border-radius: 16px; padding: clamp(16px, 4vw, 28px); box-sizing:border-box; max-height:90%; overflow:auto; max-width: 440px; width: 90%; box-shadow: 0 20px 60px rgba(0,0,0,0.5);">
             <div style="display:flex; align-items:center; gap: 12px; margin-bottom: 16px;">
                 <span id="confirm-card-icon" style="font-size:1.8rem;">🔄</span>
                 <div>
@@ -464,12 +464,12 @@
             <div id="confirm-card-warning"
                 style="display:none; background: rgba(255,165,0,0.1); border: 1px solid rgba(255,165,0,0.3); border-radius: 8px; padding: 10px 12px; margin-bottom: 20px; font-size: 0.8rem; color: #ffaa00;">
             </div>
-            <div style="display:flex; justify-content:flex-end; gap: 10px;">
+            <div style="display:flex; justify-content:flex-end; flex-wrap:wrap; gap: 10px;">
                 <button type="button" id="confirm-card-no" class="btn btn-secondary" style="padding: 8px 20px;"><span data-i18n="ui.13">Ləğv Et</span></button>
                 <button type="button" id="confirm-card-yes" class="btn btn-primary" style="padding: 8px 20px;">Təsdiqlə</button>
             </div>
         </div>
-    </div>
+    </dialog>
 
     <!-- System Update Modal -->
     <div id="system-update-modal" class="modal-backdrop">
@@ -542,12 +542,15 @@
 
                 <!-- Canlı Axtarış və Filtrlər -->
                 <div style="display: flex; flex-direction: column; gap: 8px; margin-bottom: 10px;">
-                    <div style="display: flex; gap: 8px; align-items: center;">
-                        <div style="position: relative; flex: 1;">
+                    <div style="display: flex; flex-wrap: wrap; gap: 8px; align-items: center;">
+                        <div style="position: relative; flex: 1 1 180px; min-width: 0;">
                             <input type="text" id="activity-search-input" placeholder="🔍 Layihə adı, port, server və ya xəta axtar..." oninput="handleActivitySearch()"
                                 style="width: 100%; padding: 7px 12px 7px 32px; font-size: 0.82rem; border-radius: 6px; border: 1px solid var(--card-border); background: var(--bg-card); color: var(--text-primary); outline: none;" />
                             <span style="position: absolute; left: 10px; top: 50%; transform: translateY(-50%); opacity: 0.5; font-size: 0.85rem;">🔍</span>
                         </div>
+                        <select id="activity-project-filter" aria-label="Layihə" onchange="handleActivityProjectFilter()">
+                            <option value="all" data-i18n="activity.projects">Bütün Layihələr</option>
+                        </select>
                         <button id="btn-autoscroll-toggle" class="btn btn-secondary" onclick="toggleActivityAutoScroll()" style="padding: 7px 11px; font-size: 0.78rem; white-space: nowrap;" title="Son loqa avto-sürüşdürmə">
                             ⬇️ <span id="autoscroll-text"><span data-i18n="activity.scroll">Avto-Scroll: Açıq</span></span>
                         </button>
@@ -898,6 +901,51 @@
                                         <input type="text" id="wiz-app-branch" value="main" placeholder="main">
                                     </div>
                                 </div>
+
+                                <!-- Build Plan & Service Configuration (Round 2) -->
+                                <div id="wiz-build-plan-section" style="display: flex; flex-direction: column; gap: 0.65rem; padding-top: 0.6rem; border-top: 1px solid rgba(255,255,255,0.06);">
+                                    <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 0.65rem;">
+                                        <div class="form-group" id="wiz-build-mode-group" style="margin-bottom: 0;">
+                                            <label for="wiz-build-mode" style="font-size: 0.78rem;">Qurucu rejimi</label>
+                                            <select id="wiz-build-mode" onchange="if (typeof syncWizBuildMode === 'function') syncWizBuildMode(this.value)">
+                                                <option value="auto" selected>Avtomatik (tövsiyə)</option>
+                                                <option value="dockerfile">Dockerfile</option>
+                                                <option value="buildpack">Buildpack</option>
+                                            </select>
+                                        </div>
+                                        <div class="form-group" id="wiz-build-context-group" style="margin-bottom: 0;">
+                                            <label for="wiz-build-context" style="font-size: 0.78rem;">Yığım konteksti</label>
+                                            <input type="text" id="wiz-build-context" value="." placeholder=". və ya server">
+                                        </div>
+                                        <div class="form-group" style="margin-bottom: 0;">
+                                            <label for="wiz-service-kind" style="font-size: 0.78rem;">Xidmət növü</label>
+                                            <select id="wiz-service-kind">
+                                                <option value="web" selected>Web (HTTP + Link)</option>
+                                                <option value="worker">Worker (Arxa fon)</option>
+                                                <option value="job">Job (Birdəfəlik)</option>
+                                            </select>
+                                        </div>
+                                    </div>
+                                    <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 0.65rem;">
+                                        <div class="form-group" style="margin-bottom: 0;">
+                                            <label for="wiz-container-port" style="font-size: 0.78rem;">Konteyner portu</label>
+                                            <input type="number" id="wiz-container-port" min="1" max="65535" placeholder="Host portu ilə eyni">
+                                        </div>
+                                        <div class="form-group" style="margin-bottom: 0;">
+                                            <label for="wiz-health-path" style="font-size: 0.78rem;">Sağlamlıq yolu</label>
+                                            <input type="text" id="wiz-health-path" value="/" placeholder="/api/health">
+                                        </div>
+                                        <div class="form-group" style="margin-bottom: 0;">
+                                            <label for="wiz-health-expected" style="font-size: 0.78rem;">Gözlənilən kod</label>
+                                            <input type="text" id="wiz-health-expected" value="2xx" placeholder="2xx və ya 200">
+                                        </div>
+                                    </div>
+                                    <div style="display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; flex-wrap: wrap;">
+                                        <button type="button" id="btn-wiz-analyze-plan" class="btn btn-secondary btn-xs" onclick="if (typeof runWizardBuildPlanAnalysis === 'function') runWizardBuildPlanAnalysis()">Yığım planını analiz et</button>
+                                        <small style="color: var(--text-secondary); font-size: 0.72rem;">Ziddiyyət və tövsiyələr buradan göstərilir.</small>
+                                    </div>
+                                    <div id="wiz-plan-card" style="display: none; background: rgba(15, 23, 42, 0.65); border: 1px solid rgba(56, 189, 248, 0.28); border-radius: 8px; padding: 0.65rem 0.8rem; font-size: 0.76rem; color: #e2e8f0; line-height: 1.45;"></div>
+                                </div>
                             </div>
                         </div>
 
@@ -1098,7 +1146,7 @@
                 </label>
                 <label style="display: flex; align-items: center; gap: 8px; cursor: pointer; color: #e2e8f0;">
                     <input type="checkbox" id="clean-opt-db" checked style="width: 16px; height: 16px; cursor: pointer;">
-                    <span>🗄️ <strong>DeployMaster Köhnə Tarixçəsi:</strong> <span id="clean-db-days-label">30</span> gündən köhnə deployment loq qeydlərini bazadan sil</span>
+                    <span>🗄️ <strong>MasterDeploy Köhnə Tarixçəsi:</strong> <span id="clean-db-days-label">30</span> gündən köhnə deployment loq qeydlərini bazadan sil</span>
                 </label>
             </div>
 

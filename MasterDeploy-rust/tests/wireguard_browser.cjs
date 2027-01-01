@@ -23,9 +23,11 @@ const pp = require(process.env.PUPPETEER_PATH);
     await page.waitForFunction(()=>document.querySelector('dialog[open] img')?.naturalWidth>100);
     assert.match(await page.$eval('dialog[open] a',a=>a.download),/^md-\d+\.conf$/);
     await page.click('dialog[open] button');
-    page.on('dialog',d=>d.accept());
+    page.on('dialog',d=>d.dismiss());
     await page.waitForSelector('#wg-peers button',{visible:true});
     await page.click('#wg-peers button');
+    await page.waitForSelector('#confirm-card-modal:modal');
+    await page.click('#confirm-card-yes');
     await page.waitForFunction(()=>!document.querySelector('#wg-peers button'));
     console.log('PASS plugin, device, QR, config link, revocation');
  } finally {await browser.close();}

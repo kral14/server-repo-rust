@@ -1087,7 +1087,8 @@ function focusInitialModalElement(container) {
  * @param {string|Object} options
  * @returns {Promise<boolean>}
  */
-function showConfirmModal(options) {
+async function showConfirmModal(options) {
+    if (!document.getElementById('confirm-card-modal')) await ensureModalsLoaded();
     let opts = {};
     if (typeof options === 'string') {
         opts = { message: options };
@@ -1108,8 +1109,9 @@ function showConfirmModal(options) {
 
     return new Promise((resolve) => {
         const modal = document.getElementById('confirm-card-modal');
-        if (!modal) {
-            resolve(window.confirm(message || title));
+        if (!modal || isConfirmModalOpen()) {
+            if (!modal && typeof showToast === 'function') showToast('Təsdiq kartı yüklənmədi. Yenidən cəhd edin.', 'error');
+            resolve(false);
             return;
         }
 
@@ -1148,8 +1150,11 @@ function showConfirmModal(options) {
 
         if (bodyEl) {
             bodyEl.removeAttribute('data-i18n');
-            bodyEl.innerHTML = message;
-            if (window.mdI18n && !message.includes('<')) window.mdI18n.bindText(bodyEl, message);
+            // Only legacy card templates use body. Messages may contain project or server input.
+            bodyEl.style.whiteSpace = opts.body ? 'normal' : 'pre-line';
+            if (opts.body && !opts.message) bodyEl.innerHTML = opts.body;
+            else bodyEl.textContent = message;
+            if (window.mdI18n && !String(message).includes('<')) window.mdI18n.bindText(bodyEl, message);
             bodyEl.style.display = message ? 'block' : 'none';
         }
 
@@ -1191,27 +1196,27 @@ function showConfirmModal(options) {
         modal.setAttribute('aria-modal', 'true');
         modal.style.display = 'flex';
         modal.style.zIndex = '10000010';
-        const initialBtn = (type === 'danger' && noBtn && window.getComputedStyle(noBtn).display !== 'none')
+        // A project link dialog may already occupy the browser's top layer.
+        modal.showModal();
+        const initialBtn = ((type === 'danger' || opts.focusCancel) && noBtn && window.getComputedStyle(noBtn).display !== 'none')
             ? noBtn
             : yesBtn;
         if (initialBtn) {
-            setTimeout(() => initialBtn.focus(), 20);
+            initialBtn.focus();
         }
 
         let isDone = false;
         const cleanup = (result) => {
             if (isDone) return;
             isDone = true;
+            modal.oncancel = null;
+            modal.close();
             modal.style.display = 'none';
             document.removeEventListener('keydown', keyHandler, true);
             if (result && typeof opts.onConfirm === 'function') {
                 opts.onConfirm();
             }
-            if (openerEl && openerEl.isConnected && typeof openerEl.focus === 'function') {
-                setTimeout(() => {
-                    if (openerEl.isConnected) openerEl.focus();
-                }, 10);
-            }
+            if (openerEl?.isConnected) openerEl.focus();
             resolve(result);
         };
 
@@ -1234,6 +1239,7 @@ function showConfirmModal(options) {
                 }
             }
         };
+        modal.oncancel = e => { e.preventDefault(); cleanup(false); };
         document.addEventListener('keydown', keyHandler, true);
 
         yesBtn.onclick = (e) => {
@@ -1257,7 +1263,8 @@ function showConfirmModal(options) {
  * @param {string} [customType]
  * @returns {Promise<void>}
  */
-function showAlertModal(options, customTitle, customType) {
+async function showAlertModal(options, customTitle, customType) {
+    if (!document.getElementById('confirm-card-modal')) await ensureModalsLoaded();
     let opts = {};
     if (typeof options === 'string') {
         opts = {
@@ -1279,12 +1286,8 @@ function showAlertModal(options, customTitle, customType) {
 
     return new Promise((resolve) => {
         const modal = document.getElementById('confirm-card-modal');
-        if (!modal) {
-            if (typeof showToast === 'function') {
-                showToast(message || title, type);
-            } else {
-                alert(message || title);
-            }
+        if (!modal || isConfirmModalOpen()) {
+            if (typeof showToast === 'function') showToast(message || title, type);
             resolve();
             return;
         }
@@ -1324,8 +1327,11 @@ function showAlertModal(options, customTitle, customType) {
 
         if (bodyEl) {
             bodyEl.removeAttribute('data-i18n');
-            bodyEl.innerHTML = message;
-            if (window.mdI18n && !message.includes('<')) window.mdI18n.bindText(bodyEl, message);
+            // Only legacy card templates use body. Messages may contain project or server input.
+            bodyEl.style.whiteSpace = opts.body ? 'normal' : 'pre-line';
+            if (opts.body && !opts.message) bodyEl.innerHTML = opts.body;
+            else bodyEl.textContent = message;
+            if (window.mdI18n && !String(message).includes('<')) window.mdI18n.bindText(bodyEl, message);
             bodyEl.style.display = message ? 'block' : 'none';
         }
 
@@ -1345,22 +1351,22 @@ function showAlertModal(options, customTitle, customType) {
         modal.setAttribute('aria-modal', 'true');
         modal.style.display = 'flex';
         modal.style.zIndex = '10000010';
+        // A project link dialog may already occupy the browser's top layer.
+        modal.showModal();
         if (yesBtn) {
-            setTimeout(() => yesBtn.focus(), 20);
+            yesBtn.focus();
         }
 
         let isDone = false;
         const cleanup = () => {
             if (isDone) return;
             isDone = true;
+            modal.oncancel = null;
+            modal.close();
             modal.style.display = 'none';
             if (noBtn) noBtn.style.display = 'inline-block';
             document.removeEventListener('keydown', keyHandler, true);
-            if (openerEl && openerEl.isConnected && typeof openerEl.focus === 'function') {
-                setTimeout(() => {
-                    if (openerEl.isConnected) openerEl.focus();
-                }, 10);
-            }
+            if (openerEl?.isConnected) openerEl.focus();
             resolve();
         };
 
@@ -1379,6 +1385,7 @@ function showAlertModal(options, customTitle, customType) {
                 cleanup();
             }
         };
+        modal.oncancel = e => { e.preventDefault(); cleanup(false); };
         document.addEventListener('keydown', keyHandler, true);
 
         yesBtn.onclick = (e) => {
@@ -1400,7 +1407,7 @@ window.showConfirmCard = showConfirmModal;
 try {
     window.alert = function(msg) {
         if (typeof showAlertModal === 'function') {
-            showAlertModal(msg);
+            return showAlertModal(String(msg));
         }
     };
 } catch (e) {}
@@ -1500,11 +1507,6 @@ async function showModal(id) {
         if (typeof renderVersionCards === 'function') setTimeout(renderVersionCards, 300);
     }
 
-    if (id === 'plugins-modal') {
-        if (typeof loadPluginsList === 'function') loadPluginsList();
-        else if (typeof initPluginsModal === 'function') initPluginsModal();
-    }
-
     // Ümumi hook registry: window.modalOpenHooks['modal-id'] = async () => {...}
     if (window.modalOpenHooks && window.modalOpenHooks[id]) {
         try {
@@ -1524,6 +1526,8 @@ async function showModal(id) {
             }
         }, 30);
     }
+
+    if (id === 'plugins-modal' && typeof loadPlugins === 'function') await loadPlugins();
 }
 
 // Global modal close logic
@@ -1798,10 +1802,6 @@ window.addEventListener('resize', () => {
         }
     });
 });
-
-function fitTerminalHeight() {
-    // Flexbox handles terminal height cleanly and reliably
-}
 
 // Header Hover Dropdown-dan birbaşa pəncərə və alt-taba keçid funksiyası
 async function navigateDesktopSubTab(mainTabId, subTabId, actionFn) {

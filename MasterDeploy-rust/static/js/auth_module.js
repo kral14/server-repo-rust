@@ -1,10 +1,4 @@
-if (typeof document !== 'undefined' && document.head && !document.querySelector('link[rel="icon"]')) {
-    const icon = document.createElement('link');
-    icon.rel = 'icon';
-    icon.href = '/favicon.png';
-    document.head.append(icon);
-}
-// DeployMaster Authentication & Query Cache Module (Frontend)
+// MasterDeploy Authentication & Query Cache Module (Frontend)
 
 (function () {
     const originalFetch = window.fetch.bind(window);
@@ -408,8 +402,8 @@ if (typeof document !== 'undefined' && document.head && !document.querySelector(
                 <div style="position: relative; width: 400px; max-width: 90vw; background: #111827; border: 1px solid rgba(0, 210, 255, 0.25); border-radius: 12px; padding: 2rem; box-shadow: 0 20px 40px rgba(0,0,0,0.6); color: #f8fafc; font-family: system-ui, -apple-system, sans-serif;">
                     ${authLangSelectHtml()}
                     <div style="text-align: center; margin-bottom: 1.5rem;">
-                        <div style="font-size: 2.2rem; margin-bottom: 0.5rem;">🚀</div>
-                        <h3 data-i18n="auth.setup.title" style="margin: 0; font-size: 1.25rem; font-weight: 700; color: #fff;">${tr('auth.setup.title', 'DeployMaster Quraşdırma')}</h3>
+                        <img src="/masterdeploy.svg" width="56" height="56" alt="" style="margin-bottom:0.5rem">
+                        <h3 data-i18n="auth.setup.title" style="margin: 0; font-size: 1.25rem; font-weight: 700; color: #fff;">${tr('auth.setup.title', 'MasterDeploy Quraşdırma')}</h3>
                         <p data-i18n="auth.setup.desc" style="margin: 0.4rem 0 0; font-size: 0.8rem; color: #94a3b8;">${tr('auth.setup.desc', 'İlkin inzibatçı hesabını quraşdırmaq üçün server konsolundan aldığınız birdəfəlik bootstrap tokenini daxil edin.')}</p>
                     </div>
                     <form id="md-setup-form" onsubmit="submitSetup(event)">
@@ -437,8 +431,8 @@ if (typeof document !== 'undefined' && document.head && !document.querySelector(
                 <div style="position: relative; width: 380px; max-width: 90vw; background: #111827; border: 1px solid rgba(255, 255, 255, 0.15); border-radius: 12px; padding: 2rem; box-shadow: 0 20px 40px rgba(0,0,0,0.6); color: #f8fafc; font-family: system-ui, -apple-system, sans-serif;">
                     ${authLangSelectHtml()}
                     <div style="text-align: center; margin-bottom: 1.5rem;">
-                        <div style="font-size: 2.2rem; margin-bottom: 0.5rem;">🔐</div>
-                        <h3 data-i18n="auth.login.title" style="margin: 0; font-size: 1.25rem; font-weight: 700; color: #fff;">${tr('auth.login.title', 'DeployMaster Giriş')}</h3>
+                        <img src="/masterdeploy.svg" width="56" height="56" alt="" style="margin-bottom:0.5rem">
+                        <h3 data-i18n="auth.login.title" style="margin: 0; font-size: 1.25rem; font-weight: 700; color: #fff;">${tr('auth.login.title', 'MasterDeploy Giriş')}</h3>
                         <p data-i18n="auth.login.desc" style="margin: 0.4rem 0 0; font-size: 0.8rem; color: #94a3b8;">${tr('auth.login.desc', 'Davam etmək üçün hesabınıza daxil olun.')}</p>
                     </div>
                     <form id="md-login-form" onsubmit="submitLogin(event)">

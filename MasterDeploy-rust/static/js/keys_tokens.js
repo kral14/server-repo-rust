@@ -3,9 +3,110 @@
 // Pəncərə yöneticisindən asılı olmayan öz overlay sistemi
 // =====================================================
 
+// Import stays in the open form until the existing explicit Save action.
+function ktSetupKeyFile(overlay) {
+    const box = overlay.querySelector('#kt-key-import');
+    if (!box || box.resetImport) return;
+    const field = box.querySelector('#kt-key-private');
+    const picker = box.querySelector('#kt-key-file');
+    const status = box.querySelector('#kt-key-file-status');
+    const clear = box.querySelector('#kt-key-clear');
+    const save = overlay.querySelector('button[type=submit]');
+    const name = overlay.querySelector('#kt-key-name');
+    let revision = 0, automaticName = '';
+    function note(key, error = false) {
+        status.dataset.i18n = key;
+        status.textContent = window.mdI18n?.t(key) || key;
+        status.toggleAttribute('data-error', error);
+    }
+    function reset() {
+        ++revision;
+        save.disabled = false;
+        picker.value = '';
+        field.hidden = false;
+        field.value = '';
+        clear.hidden = true;
+        box.classList.remove('dragging');
+        if (automaticName && name.value === automaticName) name.value = '';
+        automaticName = '';
+        note('keys.dropFile');
+    }
+    box.resetImport = reset;
+    clear.onclick = () => { reset(); field.focus(); };
+    box.querySelector('#kt-key-pick').onclick = () => picker.click();
+    field.addEventListener('input', () => {
+        ++revision;
+        save.disabled = false;
+        note('keys.dropFile');
+    });
+    async function read(files) {
+        if (!files.length) return;
+        const seq = ++revision;
+        const file = files[0];
+        save.disabled = true;
+        try {
+            if (files.length !== 1) return note('keys.oneFile', true);
+            if (/\.pub$/i.test(file.name)) return note('keys.publicFile', true);
+            if (file.size > 65536) return note('keys.largeFile', true);
+            const text = (await file.text()).replace(/\r\n?/g, '\n').trim();
+            if (seq !== revision) return;
+            if (/^(?:ssh-|ecdsa-|sk-|-----BEGIN (?:RSA )?PUBLIC KEY)/.test(text))
+                return note('keys.publicFile', true);
+            const match = text.match(/^-----BEGIN ((?:(?:RSA|EC|DSA|OPENSSH) )?PRIVATE KEY)-----\s+([A-Za-z0-9+/=\s]+?)\s+-----END \1-----$/);
+            if (!match || !/^[A-Za-z0-9+/]{48,}={0,2}$/.test(match[2].replace(/\s/g, '')))
+                return note('keys.badFile', true);
+            field.value = text;
+            field.hidden = true;
+            clear.hidden = false;
+            if (!name.value.trim() || name.value === automaticName) {
+                automaticName = file.name.replace(/\.(key|pem)$/i, '');
+                name.value = automaticName;
+            }
+            delete status.dataset.i18n;
+            status.removeAttribute('data-error');
+            status.textContent = file.name;
+        } catch {
+            if (seq === revision) note('keys.badFile', true);
+        } finally {
+            if (seq === revision) {
+                save.disabled = false;
+                if (status.hasAttribute('data-error') && field.hidden) resetFailedChoice();
+            }
+        }
+    }
+    function resetFailedChoice() {
+        const error = status.dataset.i18n;
+        reset();
+        note(error, true);
+    }
+    picker.onchange = () => {
+        const files = Array.from(picker.files);
+        picker.value = '';
+        read(files);
+    };
+    for (const type of ['dragenter','dragover','dragleave','drop']) {
+        box.addEventListener(type, event => {
+            const data = event.dataTransfer;
+            if (!data || (!data.types.includes('Files') && !data.files.length)) return;
+            event.preventDefault();
+            event.stopPropagation();
+            if (type === 'drop') {
+                box.classList.remove('dragging');
+                read(Array.from(data.files));
+            } else if (type === 'dragleave') {
+                if (!box.contains(event.relatedTarget)) box.classList.remove('dragging');
+            } else {
+                data.dropEffect = 'copy';
+                box.classList.add('dragging');
+            }
+        });
+    }
+}
+
 function ktShowOverlay(id) {
     const el = document.getElementById(id);
     if (el) {
+        if (id === 'kt-ssh-overlay') ktSetupKeyFile(el);
         el.style.display = 'flex';
         el.classList.remove('minimized');
         if (typeof activeWindows !== 'undefined') {
@@ -26,6 +127,7 @@ function ktShowOverlay(id) {
 }
 
 function ktHideOverlay(id) {
+    if (id === 'kt-ssh-overlay') document.getElementById('kt-key-import')?.resetImport?.();
     const el = document.getElementById(id);
     if (el) {
         el.style.display = 'none';
@@ -288,15 +390,6 @@ function ktToggleKey(btn) {
     }
 }
 
-function ktCopyRawKey(btn) {
-    const card = btn.closest('.item-card');
-    const span = card?.querySelector('.kt-key-span');
-    if (!span) return;
-    const val = span.getAttribute('data-full');
-    const name = card.querySelector('h4')?.innerText || 'SSH Key';
-    ktCopyText(val, name);
-}
-
 function ktCopyText(text, label) {
     if (typeof copyTextToClipboard === 'function') {
         copyTextToClipboard(text, label);
@@ -361,6 +454,7 @@ function ktOpenAddSshModal() {
 
 async function ktHandleCreateSshKey(e) {
     e.preventDefault();
+    if (e.currentTarget.querySelector('button[type=submit]')?.disabled) return;
     const name = document.getElementById('kt-key-name').value.trim();
     const desc = document.getElementById('kt-key-desc').value.trim();
     const pk = document.getElementById('kt-key-private').value.trim();

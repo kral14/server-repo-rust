@@ -115,6 +115,70 @@ async fn open_db(db_path: &Path, allow_setup: bool) -> Result<SqlitePool, sqlx::
     let _ = sqlx::query("ALTER TABLE applications ADD COLUMN runtime_checked_at DATETIME").execute(&pool).await;
     let _ = sqlx::query("ALTER TABLE applications ADD COLUMN runtime_error TEXT").execute(&pool).await;
     let _ = sqlx::query("ALTER TABLE applications ADD COLUMN runtime_latency_ms INTEGER").execute(&pool).await;
+    // Build Plan / Port Separation / Readiness / Safe Rollback (additive, backwards-compatible)
+    let _ = sqlx::query("ALTER TABLE applications ADD COLUMN container_port INTEGER").execute(&pool).await;
+    let _ = sqlx::query("ALTER TABLE applications ADD COLUMN build_context TEXT").execute(&pool).await;
+    let _ = sqlx::query("ALTER TABLE applications ADD COLUMN health_path TEXT").execute(&pool).await;
+    let _ = sqlx::query("ALTER TABLE applications ADD COLUMN health_expected_status TEXT").execute(&pool).await;
+    let _ = sqlx::query("ALTER TABLE applications ADD COLUMN service_kind TEXT").execute(&pool).await;
+    let _ = sqlx::query("ALTER TABLE applications ADD COLUMN build_mode TEXT").execute(&pool).await;
+    let _ = sqlx::query("ALTER TABLE applications ADD COLUMN registry_username TEXT").execute(&pool).await;
+    let _ = sqlx::query("ALTER TABLE applications ADD COLUMN last_built_sha TEXT").execute(&pool).await;
+    let _ = sqlx::query("ALTER TABLE applications ADD COLUMN last_built_image_id TEXT").execute(&pool).await;
+    let _ = sqlx::query("ALTER TABLE applications ADD COLUMN last_deploy_status TEXT").execute(&pool).await;
+    let _ = sqlx::query("ALTER TABLE applications ADD COLUMN last_deploy_error TEXT").execute(&pool).await;
+    let _ = sqlx::query("ALTER TABLE applications ADD COLUMN running_version TEXT").execute(&pool).await;
+    let _ = sqlx::query("ALTER TABLE applications ADD COLUMN app_ready INTEGER").execute(&pool).await;
+    let _ = sqlx::query("ALTER TABLE applications ADD COLUMN last_health_code INTEGER").execute(&pool).await;
+    let _ = sqlx::query("ALTER TABLE applications ADD COLUMN last_health_checked_at DATETIME").execute(&pool).await;
+    // Round 3: active serving version snapshot (separated from editable next-deploy settings!)
+    let _ = sqlx::query("ALTER TABLE applications ADD COLUMN active_container_name TEXT").execute(&pool).await;
+    let _ = sqlx::query("ALTER TABLE applications ADD COLUMN active_host_port INTEGER").execute(&pool).await;
+    let _ = sqlx::query("ALTER TABLE applications ADD COLUMN active_container_port INTEGER").execute(&pool).await;
+    let _ = sqlx::query("ALTER TABLE applications ADD COLUMN active_health_path TEXT").execute(&pool).await;
+    let _ = sqlx::query("ALTER TABLE applications ADD COLUMN active_health_expected TEXT").execute(&pool).await;
+    let _ = sqlx::query("ALTER TABLE applications ADD COLUMN active_service_kind TEXT").execute(&pool).await;
+    let _ = sqlx::query("ALTER TABLE applications ADD COLUMN active_image_id TEXT").execute(&pool).await;
+    let _ = sqlx::query("ALTER TABLE applications ADD COLUMN active_built_sha TEXT").execute(&pool).await;
+    let _ = sqlx::query("ALTER TABLE applications ADD COLUMN last_deploy_downtime_ms INTEGER").execute(&pool).await;
+    let _ = sqlx::query("ALTER TABLE applications ADD COLUMN deploy_strategy TEXT").execute(&pool).await;
+    // Round 6: staged candidate metadata for fail-closed Gateway handover confirmation
+    let _ = sqlx::query("ALTER TABLE applications ADD COLUMN pending_container_name TEXT").execute(&pool).await;
+    let _ = sqlx::query("ALTER TABLE applications ADD COLUMN pending_host_port INTEGER").execute(&pool).await;
+    let _ = sqlx::query("ALTER TABLE applications ADD COLUMN pending_container_port INTEGER").execute(&pool).await;
+    let _ = sqlx::query("ALTER TABLE applications ADD COLUMN delete_cleanup_done INTEGER NOT NULL DEFAULT 0").execute(&pool).await;
+    let _ = sqlx::query("ALTER TABLE applications ADD COLUMN pending_deploy_id TEXT").execute(&pool).await;
+    let _ = sqlx::query("ALTER TABLE applications ADD COLUMN pending_health_path TEXT").execute(&pool).await;
+    let _ = sqlx::query("ALTER TABLE applications ADD COLUMN pending_health_expected TEXT").execute(&pool).await;
+    sqlx::query("CREATE TABLE IF NOT EXISTS gateway_cleanup (
+        deploy_id TEXT PRIMARY KEY, app_id TEXT NOT NULL, server_id TEXT NOT NULL, candidate TEXT NOT NULL
+    )").execute(&pool).await?;
+    let _ = sqlx::query("ALTER TABLE applications ADD COLUMN pending_old_id TEXT").execute(&pool).await;
+    // Preserve the previous container by immutable Docker ID until the committed route is live.
+    sqlx::query("CREATE TRIGGER IF NOT EXISTS gateway_queue_previous
+        AFTER UPDATE OF pending_deploy_id ON applications
+        WHEN OLD.pending_deploy_id IS NOT NULL AND NEW.pending_deploy_id IS NULL
+          AND NEW.active_container_name = OLD.pending_container_name AND length(OLD.pending_old_id) = 64
+        BEGIN
+            INSERT OR IGNORE INTO gateway_cleanup VALUES
+                (OLD.pending_deploy_id, OLD.id, OLD.server_id, 'id:' || OLD.pending_old_id);
+        END").execute(&pool).await?;
+    // A rollback and the cleanup ticket are durable together, even across panel restarts.
+    sqlx::query("CREATE TRIGGER IF NOT EXISTS gateway_queue_rejected
+        AFTER UPDATE OF pending_deploy_id ON applications
+        WHEN OLD.pending_deploy_id IS NOT NULL AND OLD.pending_container_name IS NOT NULL
+          AND NEW.pending_deploy_id IS NOT OLD.pending_deploy_id
+          AND NEW.active_container_name IS NOT OLD.pending_container_name
+        BEGIN
+            INSERT OR IGNORE INTO gateway_cleanup VALUES
+                (OLD.pending_deploy_id, OLD.id, OLD.server_id, OLD.pending_container_name);
+        END").execute(&pool).await?;
+    let _ = sqlx::query("ALTER TABLE deployments ADD COLUMN built_sha TEXT").execute(&pool).await;
+    let _ = sqlx::query("ALTER TABLE deployments ADD COLUMN built_image_id TEXT").execute(&pool).await;
+    let _ = sqlx::query("ALTER TABLE deployments ADD COLUMN build_plan_json TEXT").execute(&pool).await;
+    let _ = sqlx::query("ALTER TABLE deployments ADD COLUMN health_status_code INTEGER").execute(&pool).await;
+    let _ = sqlx::query("ALTER TABLE deployments ADD COLUMN health_checked_at DATETIME").execute(&pool).await;
+    let _ = sqlx::query("ALTER TABLE deployments ADD COLUMN rollback_status TEXT").execute(&pool).await;
 
     // PostgreSQL layihə bazalarının qeydiyyat cədvəli
     let _ = sqlx::query(
@@ -307,9 +371,10 @@ impl ImmediateTx {
     }
 
     pub async fn commit(mut self) -> Result<(), String> {
-        if let Some(mut conn) = self.conn.take() {
+        if let Some(conn) = self.conn.as_mut() {
+            // Keep ownership on failure so Drop discards the still-open transaction.
             sqlx::query("COMMIT")
-                .execute(&mut *conn)
+                .execute(&mut **conn)
                 .await
                 .map_err(|e| format!("Transaction commit failed: {}", e))?;
             self.committed = true;
@@ -319,8 +384,8 @@ impl ImmediateTx {
 
     pub async fn rollback(mut self) -> Result<(), String> {
         if !self.committed {
-            if let Some(mut conn) = self.conn.take() {
-                let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
+            if let Some(conn) = self.conn.as_mut() {
+                sqlx::query("ROLLBACK").execute(&mut **conn).await.map_err(|e| e.to_string())?;
                 self.committed = true;
             }
         }

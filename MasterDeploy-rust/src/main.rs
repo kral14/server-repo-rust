@@ -44,6 +44,7 @@ async fn main() {
 
     // Start-up zamanı yarımçıq qalmış (ilişmiş) queued/building/deploying statuslarını bərpa edirik
     let _ = deploy::recover_deployments_on_startup(&pool).await;
+    tokio::spawn(deploy::gateway_cleanup_loop(pool.clone(), state.executor.clone()));
 
     // Start-up zamanı GitHub tokeni mövcuddursa, konteyner daxilində GHCR login edirik
     if let Ok(Some((github_token,))) = sqlx::query_as::<_, (String,)>("SELECT value FROM settings WHERE key = 'github_token'")

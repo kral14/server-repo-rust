@@ -19,11 +19,21 @@ pub struct Publication {
 }
 
 fn valid(p: &Publication) -> bool {
-    let slug = p.slug.as_bytes();
-    (3..=32).contains(&slug.len())
-        && !["demo", "admin", "www", "panel"].contains(&p.slug.as_str())
+    let label = p.slug.split('.').next().unwrap_or_default();
+    if label != p.slug && label.starts_with("md-") {
+        return false;
+    }
+    let slug = label.as_bytes();
+    let domain_ok = p.slug.split_once('.').is_none_or(|(_, zone)| {
+        zone.len() <= 190 && zone.contains('.') && zone.split('.').all(|part| {
+            !part.is_empty() && part.len() <= 63 && !part.starts_with('-') && !part.ends_with('-')
+                && part.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
+        })
+    });
+    domain_ok && (3..=32).contains(&slug.len())
+        && !["demo", "admin", "www", "panel"].contains(&label)
         && slug[0].is_ascii_lowercase()
-        && !p.slug.ends_with('-')
+        && !label.ends_with('-')
         && slug
             .iter()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-')
@@ -36,6 +46,22 @@ fn valid(p: &Publication) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"/_-.".contains(&b))
         && p.backup_id.as_ref() != Some(&p.primary_id)
 }
+#[test]
+fn cloudflare_routes_require_a_matching_fresh_zone() {
+    let report = json!({"time": 1000.3, "cloudflare_zone": "mdgate.win"});
+    assert!(zone_ready(&report, "mdgate.win", 1001.0));
+    assert!(!zone_ready(&report, "else.win", 1001.0));
+    assert!(!zone_ready(&report, "mdgate.win", 1091.0));
+    let allowed = |slug: &str| valid(&Publication {
+        slug: slug.into(), primary_id: "a".into(), backup_id: None, health: "/".into(),
+    });
+    assert!(allowed("lechek.mdgate.win"));
+    assert!(allowed("md-funnel-10000"));
+    for slug in ["www.mdgate.win","md-path-x.mdgate.win","bad..win","bad.foo/win.net","app.win","a-.mdgate.win"] {
+        assert!(!allowed(slug));
+    }
+}
+
 pub async fn init(pool: &sqlx::SqlitePool) -> Result<(), Error> {
     sqlx::query("CREATE TABLE IF NOT EXISTS gateway_public(slug TEXT PRIMARY KEY,primary_id TEXT NOT NULL,backup_id TEXT,health TEXT NOT NULL,revision TEXT NOT NULL)").execute(pool).await.map_err(db_error)?;
     sqlx::query("CREATE TABLE IF NOT EXISTS gateway_paused(slug TEXT PRIMARY KEY,primary_id TEXT NOT NULL,backup_id TEXT,health TEXT NOT NULL)").execute(pool).await.map_err(db_error)?;
@@ -43,6 +69,7 @@ pub async fn init(pool: &sqlx::SqlitePool) -> Result<(), Error> {
     Ok(())
 }
 async fn projects(s: &AppState) -> Result<Vec<(String, String)>, Error> {
+    // Existing routes remain viewable/pausable/deletable; new publish strictly checks readiness in `publish()`.
     let mut apps = sqlx::query_as::<_, (String, String)>(
         "SELECT a.id, CASE WHEN s.ip IN ('local','localhost','127.0.0.1') THEN a.name
                 ELSE a.name || ' · ' || s.name || ' (SSH)' END
@@ -59,6 +86,55 @@ async fn projects(s: &AppState) -> Result<Vec<(String, String)>, Error> {
     }
     Ok(apps)
 }
+
+async fn app_ready_for_publish(db: &sqlx::SqlitePool, app_id: &str) -> Result<bool, Error> {
+    if matches!(app_id, "@sample1" | "@sample2") {
+        return Ok(std::env::var("MD_DEMO_HOST").is_ok());
+    }
+    let row: Option<(String, Option<String>, Option<i64>)> = match sqlx::query_as(
+        "SELECT status, COALESCE(NULLIF(active_service_kind, ''), service_kind), app_ready FROM applications WHERE id = ?",
+    )
+    .bind(app_id)
+    .fetch_optional(db)
+    .await
+    {
+        Ok(r) => r,
+        Err(e) if e.to_string().contains("no such column: active_service_kind") => {
+            match sqlx::query_as("SELECT status, service_kind, app_ready FROM applications WHERE id = ?")
+                .bind(app_id)
+                .fetch_optional(db)
+                .await
+            {
+                Ok(r) => r,
+                Err(e2) if e2.to_string().contains("no such column") => return Ok(false),
+                Err(e2) => return Err(db_error(e2)),
+            }
+        }
+        Err(e) if e.to_string().contains("no such column") => {
+            // Legacy DB without readiness columns MUST NOT silently treat unknown as ready!
+            return Ok(false);
+        }
+        Err(e) => return Err(db_error(e)),
+    };
+    let Some((status, service_kind, app_ready)) = row else {
+        return Ok(false);
+    };
+    let is_web = service_kind
+        .as_deref()
+        .map(|s| s.trim().is_empty() || s.eq_ignore_ascii_case("web"))
+        .unwrap_or(true);
+    Ok(is_web && status == "running" && app_ready == Some(1))
+}
+async fn gateway_report() -> Option<Value> {
+    let bytes = tokio::fs::read("/run/mdpublic/status.json").await.ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
+fn zone_ready(report: &Value, zone: &str, now: f64) -> bool {
+    report["cloudflare_zone"].as_str() == Some(zone)
+        && report["time"].as_f64().is_some_and(|t| (now - t).abs() < 90.0)
+}
+
 pub async fn list(State(s): State<AppState>) -> Result<Json<Value>, Error> {
     require_enabled(&s.db).await?;
     let projects = projects(&s).await?;
@@ -70,10 +146,7 @@ pub async fn list(State(s): State<AppState>) -> Result<Json<Value>, Error> {
     .map_err(db_error)?;
     let paused = sqlx::query_as::<_, Publication>("SELECT slug,primary_id,backup_id,health FROM gateway_paused ORDER BY slug")
         .fetch_all(&s.db).await.map_err(db_error)?;
-    let mut report = tokio::fs::read("/run/mdpublic/status.json")
-        .await
-        .ok()
-        .and_then(|d| serde_json::from_slice::<Value>(&d).ok());
+    let mut report = gateway_report().await;
     // Slugs can be reassigned while the host is still serving its previous snapshot.
     let entries: Vec<_> = entries.into_iter().map(|(slug, primary_id, backup_id, health, revision)| {
         if let Some(rows) = report.as_mut().and_then(|r| r.get_mut("routes")).and_then(Value::as_object_mut) {
@@ -104,7 +177,27 @@ pub async fn publish(
             "Ünvanı, yoxlama yolunu və layihələri yoxlayın.",
         ));
     }
+    // Dotted keys are isolated from existing direct and Funnel slugs.
+    if let Some((_, zone)) = p.slug.split_once('.') {
+        let report = gateway_report().await.unwrap_or(Value::Null);
+        let now = std::time::UNIX_EPOCH.elapsed().unwrap_or_default().as_secs_f64();
+        if !zone_ready(&report, zone, now) {
+            return Err((StatusCode::SERVICE_UNAVAILABLE, "Gateway domeni hazır deyil."));
+        }
+    }
+    if !app_ready_for_publish(&s.db, &p.primary_id).await? {
+        return Err((
+            StatusCode::CONFLICT,
+            "Bu layihə yeni ictimai link üçün hazır deyil (web xidməti running və HTTP hazırlığı təsdiqlənmiş olmalıdır).".into(),
+        ));
+    }
     if let Some(id) = &p.backup_id {
+        if !app_ready_for_publish(&s.db, id).await? {
+            return Err((
+                StatusCode::CONFLICT,
+                "Ehtiyat layihə hələ HTTP hazırlıq yoxlamasından keçməyib.".into(),
+            ));
+        }
         let sample = matches!((p.primary_id.as_str(), id.as_str()),
             ("@sample1", "@sample2") | ("@sample2", "@sample1"));
         if !sample {
@@ -228,9 +321,31 @@ pub async fn gate(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     Path(revision): Path<String>,
 ) -> StatusCode {
-    if (s.auth_config.trusted_proxies.contains(&peer.ip()) || gateway_peer(peer.ip()).await) && super::enabled(&s.db).await.unwrap_or(false) &&
- sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM gateway_public WHERE revision=? AND (primary_id IN ('@sample1','@sample2') OR primary_id IN (SELECT id FROM applications)))")
- .bind(revision).fetch_one(&s.db).await.unwrap_or(false){StatusCode::NO_CONTENT}else{StatusCode::FORBIDDEN}
+    if !s.auth_config.trusted_proxies.contains(&peer.ip()) && !gateway_peer(peer.ip()).await {
+        eprintln!("Gateway authorization denied: proxy identity unavailable or expired");
+        return StatusCode::FORBIDDEN;
+    }
+    // One SQLite snapshot for the plugin, route and application. Never reuse a past allow.
+    let sql = "SELECT EXISTS(
+        SELECT 1 FROM gateway_public g JOIN plugins p ON p.id='mastergateway' AND p.installed=1
+        WHERE g.revision=? AND (g.primary_id IN ('@sample1','@sample2')
+        OR EXISTS(SELECT 1 FROM applications a WHERE a.id=g.primary_id)))";
+    for attempt in 0..3 {
+        match sqlx::query_scalar::<_,bool>(sql).bind(&revision).fetch_one(&s.db).await {
+            Ok(true) => return StatusCode::NO_CONTENT,
+            Ok(false) => return StatusCode::FORBIDDEN,
+            Err(e) => {
+                // A transient schema change or lock must not masquerade as a revoked route.
+                eprintln!("Gateway authorization database error: {e}");
+                let transient = e.as_database_error().and_then(|err| err.code())
+                    .and_then(|code| code.parse::<u32>().ok())
+                    .is_some_and(|code| matches!(code & 255, 5 | 6 | 17));
+                if !transient || attempt == 2 { break; }
+                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            }
+        }
+    }
+    StatusCode::SERVICE_UNAVAILABLE
 }
 #[test]
 fn public_validation() {
