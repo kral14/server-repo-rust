@@ -906,6 +906,42 @@ function renderBuildPlanSummary(cardEl, plan) {
     cardEl.innerHTML = `${conflictHtml}<div><strong>Plan:</strong> ${esc(plan.resolved_mode)} / ${esc(plan.project_kind)} (${esc(plan.service_kind)})${shaHtml}</div><div><strong>Kontekst:</strong> <code>${esc(plan.build_context || '.')}</code> • <strong>Health:</strong> <code>${esc(plan.health_path || '/')}</code> (${esc(plan.health_expected_status || '2xx')})</div>${reasonsHtml}${warnsHtml}`;
 }
 
+// Fill only an empty field in the current draft. An explicit PORT overrides
+// Dockerfile metadata and a user-selected container port is never overwritten.
+function applyDockerPlanHints(card,plan,prefix) {
+    if (!card || plan.resolved_mode!=='dockerfile' || plan.service_kind!=='web' || plan.missing_fields?.length) return;
+    const field=document.getElementById(prefix+'-container-port');
+    const health=document.getElementById(prefix+'-health-path');
+    const note=document.createElement('div');
+    card.append(note);
+    const wiz=prefix==='wiz';
+    const rows=document.querySelectorAll(wiz?'#wiz-env-vars-container .wiz-env-var-row':'#settings-env-vars-container .env-var-row-settings');
+    const portRow=[...rows].find(row=>row.querySelector(wiz?'.wiz-env-key':'.env-key')?.value.trim()==='PORT');
+    const configured=portRow?.querySelector(wiz?'.wiz-env-value':'.env-value')?.value.trim();
+    const conflict=plan.port_env_hint && plan.expose_hint && plan.port_env_hint!==plan.expose_hint;
+    const port=portRow ? Number(configured) : conflict ? null : plan.port_env_hint || plan.expose_hint;
+    function put(el,value){
+        el.value=value;
+        el.dispatchEvent(new Event('input',{bubbles:true}));
+    }
+    if (field && !field.value && Number.isInteger(port) && port>0 && port<=65535) {
+        put(field,port);
+        note.textContent='Konteyner portu avtomatik dolduruldu. ';
+    }
+    note.textContent+='Host '+plan.host_port+' → Konteyner '+(field?.value||plan.host_port);
+    if (portRow && Number(field?.value || plan.host_port)!==port) {
+        note.textContent+=' · ENV bölməsində PORT dəyərini konteyner portu ilə uyğunlaşdırın.';
+    }
+    if (health && plan.health_path && plan.health_path!=='/' && health.value!==plan.health_path) {
+        const use=document.createElement('button');
+        use.type='button';
+        use.className='btn';
+        use.textContent='Yoxlama yolunu tətbiq et · '+plan.health_path;
+        use.onclick=()=>{put(health,plan.health_path);use.remove();};
+        card.append(use);
+    }
+}
+
 async function runWizardBuildPlanAnalysis() {
     const card = document.getElementById('wiz-plan-card');
     if (card) { card.style.display = 'block'; card.textContent = 'Plan analiz edilir...'; }
@@ -921,11 +957,13 @@ async function runWizardBuildPlanAnalysis() {
         build_context: document.getElementById('wiz-build-context')?.value?.trim() || '.',
         host_port: hostPort,
         container_port: cPortVal ? parseInt(cPortVal) || null : null,
-        health_path: document.getElementById('wiz-health-path')?.value?.trim() || '/',
+        health_path: document.getElementById('wiz-health-path')?.value?.trim().replace(/^\/$/,'') || null,
         health_expected_status: document.getElementById('wiz-health-expected')?.value?.trim() || '2xx',
         service_kind: document.getElementById('wiz-service-kind')?.value || 'web',
         github_profile: document.getElementById('wiz-gh-profile')?.value || null,
     };
+    const state=()=>['wiz-deploy-type','wiz-app-repo','wiz-app-branch','wiz-build-mode','wiz-build-context','wiz-app-port','wiz-container-port','wiz-health-path','wiz-service-kind','wiz-gh-profile'].map(id=>document.getElementById(id)?.value);
+    const snapshot=JSON.stringify(state());
     try {
         const res = await fetch('/api/applications/analyze', {
             method: 'POST',
@@ -937,7 +975,13 @@ async function runWizardBuildPlanAnalysis() {
             if (card) card.textContent = `Analiz xətası: ${msg}`;
             return;
         }
-        renderBuildPlanSummary(card, await res.json());
+        const plan=await res.json();
+        if (snapshot!==JSON.stringify(state())) {
+            if(card) card.textContent='Ayarlar dəyişdi. Planı yenidən analiz edin.';
+            return;
+        }
+        renderBuildPlanSummary(card, plan);
+        applyDockerPlanHints(card,plan,'wiz');
     } catch (e) {
         if (card) card.textContent = `Analiz xətası: ${e.message}`;
     }

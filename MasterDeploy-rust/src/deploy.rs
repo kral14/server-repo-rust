@@ -783,27 +783,20 @@ pub async fn trigger_deployment_with_queue(
 
         {
             let mut lock = logs.lock().await;
-            lock.push_str("[1/5] Preparing uzaq server directory & requirements...\n");
+            lock.push_str("[1/5] Yığım qovluğu və yazma icazəsi yoxlanılır...\n");
             let _ = update_logs_helper(&db_clone, &deploy_id, &lock).await;
         }
         
-        let esc_app_dir = crate::utils::shell_escape(&format!("/data/masterdeploy/apps/{}", app.name));
-        let esc_build_dir = crate::utils::shell_escape(&app_build_root);
-        // Scoped ownership ONLY for this app's workspace & isolated deploy dir — never chown -R /data/masterdeploy!
-        let prep_cmd = format!(
-            "sudo mkdir -p {app_dir} {build_dir} && sudo chown -R \"$(id -u):$(id -g)\" {app_dir} {build_dir}",
-            app_dir = esc_app_dir,
-            build_dir = esc_build_dir,
-        );
+        let prep_cmd = build_workspace_cmd(&app.name, &deploy_short, app.deploy_type.as_deref() != Some("image"));
         match run_ssh_cmd_stream_server_helper(&executor_clone, &server, &temp_key_path, prep_cmd, db_clone.clone(), deploy_id.clone(), logs.clone()).await {
             Ok(true) => {
                 let mut lock = logs.lock().await;
-                lock.push_str("[SUCCESS] Workspace directory created.\n");
+                lock.push_str("[SUCCESS] Layihə qovluğu hazırdır.\n");
                 let _ = update_logs_helper(&db_clone, &deploy_id, &lock).await;
             }
             _ => {
                 let mut lock = logs.lock().await;
-                lock.push_str("[ERROR] Directory prep failed.\n");
+                lock.push_str("[ERROR] Layihə qovluğu hazırlana bilmədi. SSH istifadəçisinin sudo və yazma icazəsini yoxlayın.\n");
                 let _ = update_logs_helper(&db_clone, &deploy_id, &lock).await;
                 finalize_deploy(&db_clone, &executor_clone, &deploy_id, &app_id_clone, "failed").await;
                 return;
@@ -963,6 +956,13 @@ pub async fn trigger_deployment_with_queue(
                 let _ = update_logs_helper(&db_clone, &deploy_id, &lock).await;
             }
             
+            // The exclusive mkdir above succeeded. Only this deploy owns this checkout.
+            let cleanup_checkout = || async {
+                let cmd = format!("rm -rf -- {}", crate::utils::shell_escape(&app_build_root));
+                if !matches!(run_ssh_cmd_stream_server_helper(&executor_clone, &server, &temp_key_path, cmd, db_clone.clone(), String::new(), logs.clone()).await, Ok(true)) {
+                    logs.lock().await.push_str("[WARN] Müvəqqəti yığım qovluğu təmizlənmədi.\n");
+                }
+            };
             let gh_token = crate::github::for_app(&db_clone, &app.id).await;
             let clean_url_no_creds = crate::utils::format_github_repo_url(clean_repo_url, None);
             let is_exact_github_git = parse_git_host(&clean_url_no_creds) == Some("github.com");
@@ -1010,14 +1010,16 @@ pub async fn trigger_deployment_with_queue(
                 }
                 let _ = update_logs_helper(&db_clone, &deploy_id, &lock).await;
             } else {
+                cleanup_checkout().await;
                 let mut lock = logs.lock().await;
-                lock.push_str("[ERROR] Git command execution failed.\n");
+                lock.push_str("[ERROR] Git klonlama alınmadı. Yuxarıdakı Git xətasını yoxlayın.\n");
                 let _ = update_logs_helper(&db_clone, &deploy_id, &lock).await;
                 finalize_deploy(&db_clone, &executor_clone, &deploy_id, &app_id_clone, "failed").await;
                 return;
             }
 
             if let Err(preflight_err) = perform_preflight_env_and_service_checks_in_dir(&executor_clone, &app, &server, &temp_key_path, &db_clone, &deploy_id, &logs, true, &app_build_root, &norm_build_ctx).await {
+                cleanup_checkout().await;
                 let mut lock = logs.lock().await;
                 lock.push_str(&format!("\n[XƏTA] Deploy dayandırıldı: {}\n", preflight_err));
                 let _ = update_logs_helper(&db_clone, &deploy_id, &lock).await;
@@ -1089,7 +1091,9 @@ pub async fn trigger_deployment_with_queue(
                 build_dockerfile_mode_cmd_in_dir(&app_build_root, &norm_build_ctx, &deploy_image_tag, &df_file, app.target.as_deref(), no_cache)
             };
             
-            match run_ssh_cmd_stream_server_helper(&executor_clone, &server, &temp_key_path, build_cmd, db_clone.clone(), deploy_id.clone(), logs.clone()).await {
+            let build_result = run_ssh_cmd_stream_server_helper(&executor_clone, &server, &temp_key_path, build_cmd, db_clone.clone(), deploy_id.clone(), logs.clone()).await;
+            cleanup_checkout().await;
+            match build_result {
                 Ok(true) => {
                     let id_cmd = format!(
                         "sudo docker image inspect --format '{{{{.Id}}}}' {}",
@@ -1377,8 +1381,6 @@ pub async fn trigger_deployment_with_queue(
                     // Hər halda müvəqqəti namizədi təmizlə; V1 100% aktiv qalır!
                     let drop_cand = format!("sudo docker rm -f {} >/dev/null 2>&1 || true", esc_cand);
                     let _ = run_ssh_cmd_stream_server_helper(&executor_clone, &server, &temp_key_path, drop_cand, db_clone.clone(), String::new(), logs.clone()).await;
-                    let clean_build = format!("rm -rf {}", crate::utils::shell_escape(&app_build_root));
-                    let _ = run_ssh_cmd_stream_server_helper(&executor_clone, &server, &temp_key_path, clean_build, db_clone.clone(), String::new(), logs.clone()).await;
                     finalize_deploy_with_details(
                         &db_clone,
                         &executor_clone,
@@ -1542,8 +1544,6 @@ pub async fn trigger_deployment_with_queue(
                             std::time::Duration::from_secs(20)).await {
                             eprintln!("Gateway cutover pending for {deploy_id}, retaining old container");
                         }
-                        let clean_build = format!("rm -rf {}", crate::utils::shell_escape(&app_build_root));
-                        let _ = run_ssh_cmd_stream_server_helper(&executor_clone, &server, &temp_key_path, clean_build, db_clone.clone(), String::new(), logs.clone()).await;
                         return;
                     }
 
@@ -1861,8 +1861,6 @@ pub async fn trigger_deployment_with_queue(
                         let drop_rb_cmd = format!("sudo docker rm -f {} >/dev/null 2>&1 || true", esc_rb_name);
                         let _ = run_ssh_cmd_stream_server_helper(&executor_clone, &server, &temp_key_path, drop_rb_cmd, db_clone.clone(), String::new(), logs.clone()).await;
                     }
-                    let clean_build = format!("rm -rf {}", crate::utils::shell_escape(&app_build_root));
-                    let _ = run_ssh_cmd_stream_server_helper(&executor_clone, &server, &temp_key_path, clean_build, db_clone.clone(), String::new(), logs.clone()).await;
                     let mut lock = logs.lock().await;
                     lock.push_str(&format!("[SUCCESS] Aktiv versiya bazaya yazıldı (keçid vaxtı: {} ms, strategiya: {}). Müvəqqəti rollback nüsxəsi və yığım qovluğu təmizləndi.\n", downtime_ms, deploy_strategy));
                     let _ = update_logs_helper(&db_clone, &deploy_id, &lock).await;
@@ -3070,7 +3068,7 @@ pub async fn perform_preflight_env_and_service_checks_in_dir(
     }
 
     if !configured_keys.contains_key("PORT") {
-        configured_keys.insert("PORT".to_string(), app.port.to_string());
+        configured_keys.insert("PORT".to_string(), app.container_port.unwrap_or(app.port).to_string());
     }
 
     report.push_str(&format!("📦 Layihə üçün təyin edilmiş mühit dəyişənləri (Cəmi: {}):\n", configured_keys.len()));
@@ -3266,6 +3264,23 @@ pub async fn perform_preflight_env_and_service_checks_in_dir(
     Ok(())
 }
 
+// Only the SSH user creates/removes leaves. Never give it ownership of the shared
+// builds root, recursively chown an old checkout, or reuse a colliding directory.
+fn build_workspace_cmd(name: &str, short: &str, git: bool) -> String {
+    let app_dir = crate::utils::shell_escape(&format!("/data/masterdeploy/apps/{name}"));
+    let mut cmd = format!("sudo mkdir -p {app_dir}");
+    if git {
+        let parent = crate::utils::shell_escape(&format!("/data/masterdeploy/builds/{name}"));
+        let leaf = crate::utils::shell_escape(&format!("/data/masterdeploy/builds/{name}/{short}"));
+        cmd.push_str(&format!(
+            " && sudo mkdir -p {parent} && test ! -L {parent} \
+             && sudo chown -h \"$(id -u):$(id -g)\" {parent} \
+             && chmod 700 {parent} && mkdir -m 700 {leaf} && test -w {leaf}"
+        ));
+    }
+    cmd
+}
+
 pub fn build_git_clone_isolated_cmd(
     build_dir: &str,
     clean_repo_url: &str,
@@ -3278,14 +3293,14 @@ pub fn build_git_clone_isolated_cmd(
     if use_stdin_token {
         // Read token from stdin into shell var, pass via transient git extraHeader, NEVER write to remote.origin.url!
         format!(
-            "IFS= read -r MD_GH_TOKEN && MD_B64=$(printf 'x-access-token:%s' \"$MD_GH_TOKEN\" | base64 | tr -d '\\n') && unset MD_GH_TOKEN && rm -rf {dir} && GIT_TERMINAL_PROMPT=0 git -c http.extraHeader=\"AUTHORIZATION: basic $MD_B64\" clone --depth 1 -b {branch} {url} {dir} && unset MD_B64",
+            "IFS= read -r MD_GH_TOKEN && MD_B64=$(printf 'x-access-token:%s' \"$MD_GH_TOKEN\" | base64 | tr -d '\\n') && unset MD_GH_TOKEN && GIT_TERMINAL_PROMPT=0 git -c http.extraHeader=\"AUTHORIZATION: basic $MD_B64\" clone --depth 1 -b {branch} {url} {dir} && unset MD_B64",
             dir = esc_dir,
             branch = esc_branch,
             url = esc_url,
         )
     } else {
         format!(
-            "rm -rf {dir} && GIT_TERMINAL_PROMPT=0 git clone --depth 1 -b {branch} {url} {dir}",
+            "GIT_TERMINAL_PROMPT=0 git clone --depth 1 -b {branch} {url} {dir}",
             dir = esc_dir,
             branch = esc_branch,
             url = esc_url,
@@ -4034,4 +4049,25 @@ async fn clean_rejected(db: &SqlitePool, executor: &std::sync::Arc<dyn crate::ex
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod workspace_tests {
+    use super::*;
+
+    #[test]
+    fn checkout_owned_by_ssh_user_does_not_replace_a_sibling() {
+        let prep = build_workspace_cmd("lechek", "d895c8b3", true);
+        assert!(prep.contains("sudo chown -h \"$(id -u):$(id -g)\" '/data/masterdeploy/builds/lechek'"));
+        assert!(prep.contains("&& mkdir -m 700 '/data/masterdeploy/builds/lechek/d895c8b3'"));
+        assert!(!prep.contains("chown -R"));
+        assert!(!build_workspace_cmd("lechek", "d895c8b3", false).contains("/builds/"));
+        for auth in [true, false] {
+            let clone = build_git_clone_isolated_cmd("/data/masterdeploy/builds/lechek/d895c8b3",
+                "https://github.com/example/lechek.git", "main", auth);
+            assert!(!clone.contains("rm -"));
+            assert!(!clone.contains("sudo"));
+            assert!(clone.contains("clone --depth 1"));
+        }
+    }
 }

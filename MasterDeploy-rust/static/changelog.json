@@ -1,5 +1,14 @@
 [
   {
+    "version": "v1.0.203",
+    "date": "01.01.2027 20:11",
+    "changes": [
+      "SSH istifadəçisi Git yığımını ayrıca qovluqda aparır. Klonlamadan əvvəl qovluğun silinməsi nəticəsində yaranan icazə xətası düzəldilib.",
+      "Ayarları saxlayanda yalnız dəyişən sahələr göndərilir. Serverin rədd səbəbi paneldə göstərilir.",
+      "Yığım analizində Dockerfile portu və sağlamlıq yolu göstərilir. Əl ilə seçilmiş port qorunur."
+    ]
+  },
+  {
     "version": "v1.0.202",
     "date": "01.01.2027 19:50",
     "changes": [

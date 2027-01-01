@@ -197,6 +197,51 @@ try{
   assert.equal(await page.$eval('#confirm-card-body',el=>el.textContent),'<b>Sample</b>');
   assert.equal(await page.$('#confirm-card-body b'),null);
   await click('#confirm-card-yes');
+  // A real settings PUT must preserve unrelated fields and surface the validator's reply.
+  docker('exec',container,'sqlite3','/app/data/masterdeploy.db',
+    "UPDATE applications SET container_port=NULL,health_path='/',port=8082,env_vars='KEPT=demo' WHERE id='edge-acceptance';");
+  await page.setViewport({width:1440,height:850});
+  await page.evaluate(async()=>{await openAppDetails('edge-acceptance');switchAppTab('settings');});
+  const settingsResult=await page.evaluate(async()=>{
+    const el=id=>document.getElementById('settings-'+id);
+    const output=()=>document.querySelector('#subtab-settings .sv-footer output').textContent;
+    const card=el('plan-card');
+    const plan={resolved_mode:'dockerfile',service_kind:'web',host_port:8082,expose_hint:8080,health_path:'/api/health'};
+    const realFetch=window.fetch;
+    const payloads=[];
+    window.fetch=async(url,opts)=>{
+      if(String(url).endsWith('/applications/analyze'))return Response.json(plan);
+      if(opts?.method==='PUT')payloads.push(Object.keys(JSON.parse(opts.body)).sort());
+      return realFetch(url,opts);
+    };
+    try {
+      await runSettingsBuildPlanAnalysis();
+      const filled=el('container-port').value;
+      card.querySelector('button')?.click();
+      const path=el('health-path').value;
+      el('container-port').value='8081';
+      await runSettingsBuildPlanAnalysis();
+      const manual=el('container-port').value;
+      el('container-port').value='8080';
+      el('health-path').value='no-slash';
+      await saveAppSettings();
+      const error=output();
+      el('health-path').value='/api/health';
+      await saveAppSettings();
+      const r=await fetch('/api/applications/edge-acceptance');
+      const saved=await r.json();
+      return {filled,manual,path,error,payloads,port:saved.container_port,health:saved.health_path,kept:saved.env_vars==='KEPT=demo'};
+    } finally {window.fetch=realFetch;}
+  });
+  assert.equal(settingsResult.filled,'8080');
+  assert.equal(settingsResult.path,'/api/health');
+  assert.equal(settingsResult.manual,'8081');
+  assert.match(settingsResult.error,/HTTP 400.*Sağlamlıq/);
+  assert.deepEqual(settingsResult.payloads,[['container_port','health_path'],['container_port','health_path']]);
+  assert.equal(settingsResult.port,8080);
+  assert.equal(settingsResult.health,'/api/health');
+  assert.equal(settingsResult.kept,true);
+  console.log('PASS settings: port hints, explicit override, real 400 detail, corrected PUT, ENV preserved');
   assert.deepEqual(errors,[]);
 } finally {
  if(browser)await browser.close();

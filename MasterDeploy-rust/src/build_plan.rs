@@ -368,33 +368,34 @@ pub fn parse_compose_services(content: &str) -> Vec<String> {
 
 pub fn extract_dockerfile_hints(content: &str) -> DockerfileHints {
     let mut hints = DockerfileHints::default();
+    let mut ambiguous = false;
     for line in content.lines() {
         let t = line.trim();
         if t.is_empty() || t.starts_with('#') {
             continue;
         }
         let upper = t.to_ascii_uppercase();
-        if upper.starts_with("USER ") {
+        if upper.starts_with("FROM ") {
+            // Build-stage ports do not describe the final runtime image.
+            hints = DockerfileHints::default();
+            ambiguous = false;
+        } else if upper.starts_with("USER ") {
             hints.has_user_directive = true;
         } else if upper.starts_with("EXPOSE ") {
-            if hints.expose_port.is_none() {
-                let first = t[7..].split_whitespace().next().unwrap_or("");
-                let num = first.split('/').next().unwrap_or("");
-                if let Ok(p) = num.parse::<i64>() {
-                    if (1..=65535).contains(&p) {
-                        hints.expose_port = Some(p);
-                    }
+            for value in t[7..].split_whitespace().take_while(|v| !v.starts_with('#')) {
+                if value.ends_with("/udp") { continue; }
+                let port = value.strip_suffix("/tcp").unwrap_or(value)
+                    .parse::<i64>().ok().filter(|p| (1..=65535).contains(p));
+                if port.is_none() || (hints.expose_port.is_some() && hints.expose_port != port) {
+                    ambiguous = true;
                 }
+                hints.expose_port = if ambiguous { None } else { port };
             }
         } else if upper.starts_with("ENV ") {
-            let rest = t[4..].trim();
-            if let Some(pos) = rest.find("PORT=") {
-                let after = &rest[pos + 5..];
-                let token = after.split_whitespace().next().unwrap_or("").trim_matches('"').trim_matches('\'');
-                if let Ok(p) = token.parse::<i64>() {
-                    if (1..=65535).contains(&p) {
-                        hints.port_env = Some(p);
-                    }
+            for word in t[4..].split_whitespace().take_while(|v| !v.starts_with('#')) {
+                if let Some(value) = word.strip_prefix("PORT=") {
+                    hints.port_env = value.trim_matches('"').trim_matches('\'')
+                        .parse::<i64>().ok().filter(|p| (1..=65535).contains(p));
                 }
             }
         } else if upper.starts_with("HEALTHCHECK ") {
@@ -787,12 +788,9 @@ pub fn analyze_local_repo(repo_root: &Path, req: &PlanRequest) -> Result<BuildPl
             health_path
         };
         let eff_cport = req.container_port.or(hints.port_env).or(hints.expose_port).or(req.host_port);
-        if let (Some(hp), Some(hint_p)) = (req.host_port, hints.expose_port) {
-            if req.container_port.is_none() && hp != hint_p {
-                warnings.push(format!(
-                    "Dockerfile EXPOSE {} göstərir, host port isə {}-dir. Fərqlidirsə 'Konteyner portu' sahəsini açıq təyin edin.",
-                    hint_p, hp
-                ));
+        if let (Some(port), Some(expose)) = (hints.port_env, hints.expose_port) {
+            if req.container_port.is_none() && port != expose {
+                warnings.push(format!("Dockerfile daxilində PORT={port} və EXPOSE {expose} fərqlidir. Konteyner portunu seçin."));
             }
         }
         reasons.push(format!("Açıq seçilmiş Dockerfile: '{}' (kontekst: '{}').", df_rel, req_context));
@@ -838,12 +836,9 @@ pub fn analyze_local_repo(repo_root: &Path, req: &PlanRequest) -> Result<BuildPl
             health_path
         };
         let eff_cport = req.container_port.or(hints.port_env).or(hints.expose_port).or(req.host_port);
-        if let (Some(hp), Some(hint_p)) = (req.host_port, hints.expose_port) {
-            if req.container_port.is_none() && hp != hint_p {
-                warnings.push(format!(
-                    "Dockerfile EXPOSE {} göstərir, host port isə {}-dir. Ziddiyyətin qarşısını almaq üçün konteyner portunu dəqiqləşdirin.",
-                    hint_p, hp
-                ));
+        if let (Some(port), Some(expose)) = (hints.port_env, hints.expose_port) {
+            if req.container_port.is_none() && port != expose {
+                warnings.push(format!("Dockerfile daxilində PORT={port} və EXPOSE {expose} fərqlidir. Konteyner portunu seçin."));
             }
         }
         reasons.push("Avtomatik rejim kök Dockerfile-a üstünlük verdi (kontekst: repo kökü '.').".to_string());
@@ -1409,5 +1404,20 @@ mod tests {
             false,
         )
         .is_err());
+    }
+}
+
+#[cfg(test)]
+mod docker_port_tests {
+    use super::*;
+    #[test]
+    fn only_unambiguous_runtime_tcp_ports_are_hints() {
+        let hints = extract_dockerfile_hints("FROM base\nEXPOSE 3000\nFROM node\nENV DB_PORT=5432\nEXPOSE 8080/tcp 53/udp\nHEALTHCHECK CMD curl http://localhost:8080/api/health");
+        assert_eq!(hints.expose_port, Some(8080));
+        assert_eq!(hints.port_env, None);
+        assert_eq!(hints.health_path.as_deref(), Some("/api/health"));
+        assert_eq!(extract_dockerfile_hints("EXPOSE 80 443").expose_port, None);
+        assert_eq!(extract_dockerfile_hints("EXPOSE 8080/udp").expose_port, None);
+        assert_eq!(extract_dockerfile_hints("ENV PORT=8181").port_env, Some(8181));
     }
 }

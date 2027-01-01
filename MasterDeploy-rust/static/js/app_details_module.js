@@ -1152,6 +1152,10 @@ function settingsSelectBuild(type) {
     }
     if (bpFields) bpFields.style.display = (isBp || isAuto) ? '' : 'none';
     if (dfFields) dfFields.style.display = (isDf || isAuto) ? '' : 'none';
+    if (settingsCurrentBuildType !== normType) {
+        const card = document.getElementById('settings-plan-card');
+        if (card) card.style.display = 'none';
+    }
     settingsCurrentBuildType = normType;
 }
 
@@ -1195,6 +1199,7 @@ function buildSettingsPayload() {
 async function runSettingsBuildPlanAnalysis() {
     const card = document.getElementById('settings-plan-card');
     if (card) { card.style.display = 'block'; card.textContent = 'Plan analiz edilir...'; }
+    const editor = settingsEditor;
     const p = buildSettingsPayload();
     try {
         const res = await fetch('/api/applications/analyze', {
@@ -1210,7 +1215,7 @@ async function runSettingsBuildPlanAnalysis() {
                 dockerfile_path: p.dockerfile_path || null,
                 host_port: p.port || 8080,
                 container_port: p.container_port,
-                health_path: p.health_path || '/',
+                health_path: p.health_path === '/' ? null : p.health_path,
                 health_expected_status: p.health_expected_status || '2xx',
                 service_kind: p.service_kind || 'web',
                 explicit_legacy_buildpack: p.build_mode === 'buildpack',
@@ -1222,8 +1227,13 @@ async function runSettingsBuildPlanAnalysis() {
             return;
         }
         const plan = await res.json();
+        if (editor !== settingsEditor || editor?.busy || JSON.stringify(p) !== JSON.stringify(buildSettingsPayload())) {
+            if (editor === settingsEditor && card) card.textContent = 'Ayarlar dəyişdi. Planı yenidən analiz edin.';
+            return;
+        }
         if (typeof renderBuildPlanSummary === 'function') {
             renderBuildPlanSummary(card, plan);
+            applyDockerPlanHints(card, plan, "settings");
         } else if (card) {
             card.textContent = `Plan: ${plan.resolved_mode} / ${plan.project_kind} (kontekst: ${plan.build_context || '.'})`;
         }
@@ -1241,6 +1251,8 @@ function initSettingsV2(app) {
     const panels = [...box.querySelectorAll('.accordion-content')];
     const old = settingsEditor;
     const editor = settingsEditor = {app, baseline:buildSettingsPayload(), root};
+    const planCard = document.getElementById('settings-plan-card');
+    if (planCard) planCard.style.display = 'none';
     if (!box.classList.contains('sv2')) {
         box.classList.add('sv2');
         const nav = document.createElement('nav');
@@ -1355,11 +1367,13 @@ async function saveAppSettings() {
         invalid.reportValidity();
         return;
     }
-    const {id,target,privileged}=ed.app;
-    const payload={...snapshot,target,privileged};
-    for(const key of Object.keys(snapshot)){
-        if(snapshot[key]===ed.baseline[key] && ed.app[key]!==undefined && ed.app[key]!==null)
-            payload[key]=ed.app[key];
+    const {id}=ed.app;
+    // PUT supports omitted fields. Send explicit null only when the user cleared a value.
+    const payload=Object.fromEntries(Object.entries(snapshot).filter(([key,value])=>value!==ed.baseline[key]));
+    if (payload.deploy_type) {
+        for (const key of ['repo_url','branch','registry_image','build_mode','build_pack_type','build_context']) {
+            payload[key]=snapshot[key];
+        }
     }
     const box=ed.root.firstElementChild;
     ed.error='';
@@ -1375,7 +1389,14 @@ async function saveAppSettings() {
         const res=await fetch('/api/applications/'+encodeURIComponent(id),{
             method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)
         });
-        if(!res.ok)throw new Error('HTTP '+res.status);
+        if(!res.ok){
+            const type=res.headers.get('content-type')||'';
+            let detail='';
+            if([400,409,422].includes(res.status) && type.includes('text/plain')){
+                detail=(await res.text()).trim().replace(/\s+/g,' ').slice(0,320);
+            }
+            throw new Error('HTTP '+res.status+(detail?' · '+detail:''));
+        }
         localStorage.setItem('pending_redeploy_'+id,'true');
         if(ed!==settingsEditor)return;
         ed.baseline=snapshot;
