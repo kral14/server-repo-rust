@@ -242,6 +242,99 @@ try{
   assert.equal(settingsResult.health,'/api/health');
   assert.equal(settingsResult.kept,true);
   console.log('PASS settings: port hints, explicit override, real 400 detail, corrected PUT, ENV preserved');
+  // Use real project markup and styles, but keep deployment logs deterministic.
+  await page.evaluate(() => {
+    switchAppTab('logs');
+    stopLogPolling();
+    clearInterval(updateBadgeTimer);
+    setPipelineText(document.getElementById('stream-status-dot'),'ui.31','Deploy olunur');
+    document.getElementById('last-update-badge').textContent = 'Son yeniləmə 10:32:04 · Müddət 02:27';
+    updateDeploymentStages('[1/5] Yığım qovluğu\n[2/5] Git repository\n[3/5] Docker image build\n[4/5] Keçid\n[5/5] Yeni konteyner','deploying');
+  });
+  for (const width of [1806, 1366, 1024, 768, 390, 360]) {
+    await page.setViewport({width,height:844});
+    await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+    if(process.env.MD_LOG_PREVIEW) await new Promise(resolve=>setTimeout(resolve,400));
+    const layout=await page.evaluate(async()=>{
+      await document.fonts.ready;
+      const root=document.querySelector('#subtab-logs');
+      const visible=el=>{
+        const r=el.getBoundingClientRect();
+        return r.width>0 && r.height>0 && r.left>=-1 && r.right<=window.innerWidth+1;
+      };
+      const items=[...root.querySelectorAll('.stage-item')];
+      const boxes='.build-toolbar,.stage-item,.build-actions,.logs-tabs-container,.logs-tabs-container > div,#stages-container';
+      const overflow=[...root.querySelectorAll(boxes)]
+        .filter(el=>!visible(el)||el.scrollWidth>el.clientWidth+1)
+        .map(el=>el.className||el.id);
+      const collisions=items.filter(el=>{
+        const a=el.querySelector('.stage-icon > *').getBoundingClientRect();
+        const b=el.querySelector('.stage-title').getBoundingClientRect();
+        return a.bottom>b.top+1 && a.right>b.left+1;
+      }).map(el=>el.id);
+      return {overflow,collisions,active:root.querySelectorAll('.stage-icon .md-loader').length,step:root.querySelector('[data-state=running]')?.id,
+        buttons:['copy-logs-btn','download-build-logs-btn'].every(id=>visible(document.getElementById(id)))};
+    });
+    if(process.env.MD_LOG_PREVIEW) {
+      await page.screenshot({path:process.env.MD_LOG_PREVIEW+'/logs-'+width+'.png'});
+    }
+    assert.deepEqual(layout,{overflow:[],collisions:[],active:1,step:"stage-5",buttons:true},'log toolbar at '+width+'px '+JSON.stringify(layout));
+  }
+  const transition=await page.evaluate(async()=>{
+    const loading=document.querySelector('#stage-5 .md-loader');
+    const background=getComputedStyle(loading).backgroundImage;
+    const image=new Image();
+    image.src='/media/md-stage.webp';
+    await image.decode();
+    const history=document.querySelectorAll('.md-stage-result:not(.is-playing)').length;
+    for (const outcome of ['success','error']) {
+      const img=new Image();
+      img.src='/media/md-stage-'+outcome+'.webp'+(outcome==='success'?'?v=2':'');
+      await img.decode();
+      if (img.naturalWidth!==60*img.naturalHeight) throw Error('Invalid result strip');
+      const canvas=document.createElement('canvas'), size=img.naturalHeight;
+      canvas.width=canvas.height=size;
+      const ctx=canvas.getContext('2d');
+      ctx.drawImage(img, size-img.naturalWidth, 0);
+      const pixels=ctx.getImageData(0,0,size,size).data;
+      const rgb=[0,0,0];
+      for(let i=0;i<pixels.length;i+=4) {
+        if(pixels[i+3]>128) for(let c=0;c<3;c++) rgb[c]+=pixels[i+c];
+      }
+      const channel=outcome==='success'?1:0;
+      if(rgb[channel]<=0 || rgb[channel]!==Math.max(...rgb)) throw Error('Unexpected MD color: '+outcome);
+    }
+    const plays=(id,outcome)=>{
+      const el=document.querySelector(id+' .md-stage-result');
+      const css=getComputedStyle(el);
+      return css.backgroundImage.includes('md-stage-'+outcome+'.webp') &&
+        css.animationName==='md-stage-outcome' && css.backgroundSize==='6000% 100%';
+    };
+    updateDeploymentStages('[5/5] Yeni konteyner','success');
+    const success=plays('#stage-5','success');
+    const result=document.querySelector('#stage-5 .md-stage-result');
+    updateDeploymentStages('[5/5] Yeni konteyner','success');
+    const same=result.isConnected;
+    updateDeploymentStages('[3/5] Docker image build','building');
+    updateDeploymentStages('[3/5] Docker image build','failed');
+    return {brand:background.includes('md-stage.webp'),history,success,same,
+      failed:plays('#stage-3','error'),active:document.querySelectorAll('.md-stage-result.is-playing').length};
+  });
+  assert.deepEqual(transition,{brand:true,history:4,success:true,same:true,failed:true,active:1});
+  if(process.env.MD_LOG_PREVIEW) {
+    await page.setViewport({width:1440,height:844});
+    await new Promise(resolve=>setTimeout(resolve,500));
+    await page.screenshot({path:process.env.MD_LOG_PREVIEW+'/outcome.png'});
+  }
+  await page.emulateMediaFeatures([{name:'prefers-reduced-motion',value:'reduce'}]);
+  assert(await page.evaluate(()=>{
+    updateDeploymentStages('[5/5] Yeni konteyner','deploying');
+    const still=getComputedStyle(document.querySelector('#stage-5 .md-loader')).backgroundImage;
+    updateDeploymentStages('[5/5] Yeni konteyner','success');
+    return still.includes('md-flight-still.png') && !document.querySelector('#stage-5').getAnimations({subtree:true})
+      .some(a=>a.animationName?.startsWith('md-stage-'));
+  }));
+  console.log('PASS deployment log toolbar: one active step, visible controls and no collisions at 360–1806px');
   assert.deepEqual(errors,[]);
 } finally {
  if(browser)await browser.close();

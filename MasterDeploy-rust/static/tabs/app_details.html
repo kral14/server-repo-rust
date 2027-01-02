@@ -536,7 +536,7 @@
                             </button>
                         </div>
                         <div style="display: flex; align-items: center; gap: 8px;">
-                            <label style="font-size: 0.78rem; font-weight: 400; color: var(--text-secondary); white-space: nowrap; margin: 0;">Yayım Tarixçəsi:</label>
+                            <label for="log-deployment-selector" data-i18n="appSettings.history">Yayım Tarixçəsi</label>
                             <select id="log-deployment-selector" onchange="onLogDeploymentChange()" style="background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.1); color: var(--text-primary); border-radius: 6px; padding: 4px 10px; font-size: 0.78rem; font-family: inherit; font-weight: 500; outline: none; cursor: pointer; max-width: 240px;">
                                 <option value="latest" data-i18n="appSettings.lastDeploy">Son Aktiv Yayım</option>
                             </select>
@@ -550,28 +550,35 @@
                         <!-- Panel 1: Build Logs -->
                         <div id="build-content" class="log-panel-content"
                             style="display: flex; flex-direction: column; flex: 1; min-height: 0; overflow: hidden; width: 100%; max-width: 100%;">
-                            <!-- Terminal Toolbar with Inline Stages -->
-                            <div class="terminal-toolbar"
-                                style="gap: 1rem; padding: 0.35rem 0.8rem !important; align-items: center; width: 100%; max-width: 100%; overflow: hidden;">
-                                <div id="stages-container"
-                                    style="padding: 0; display: flex; gap: 0.35rem; align-items: center; justify-content: space-between; flex: 1; min-width: 0; overflow: hidden;">
-                                <div class="stage-item" id="stage-1">
-                                    <div class="uc-stage-main"><span class="stage-icon uc-stage-dot"></span><div class="uc-stage-text"><strong class="stage-title">Hazırlıq</strong><span class="stage-desc" data-i18n="ui.54">Gözlənilir</span></div></div><span class="stage-time">--</span>
+                            <div class="terminal-toolbar build-toolbar">
+                                <div id="stages-container" role="list">
+                                    <div class="stage-item" id="stage-1" role="listitem" data-state="waiting">
+                                        <span class="stage-icon" aria-hidden="true"></span>
+                                        <strong class="stage-title" data-i18n="pipeline.step1">Hazırlıq</strong>
+                                        <span class="stage-desc" data-i18n="ui.54">Gözlənilir</span>
+                                    </div>
+                                    <div class="stage-item" id="stage-2" role="listitem" data-state="waiting">
+                                        <span class="stage-icon" aria-hidden="true"></span>
+                                        <strong class="stage-title" data-i18n="pipeline.step2">Mənbə</strong>
+                                        <span class="stage-desc" data-i18n="ui.54">Gözlənilir</span>
+                                    </div>
+                                    <div class="stage-item" id="stage-3" role="listitem" data-state="waiting">
+                                        <span class="stage-icon" aria-hidden="true"></span>
+                                        <strong class="stage-title" data-i18n="pipeline.step3">Yığım</strong>
+                                        <span class="stage-desc" data-i18n="ui.54">Gözlənilir</span>
+                                    </div>
+                                    <div class="stage-item" id="stage-4" role="listitem" data-state="waiting">
+                                        <span class="stage-icon" aria-hidden="true"></span>
+                                        <strong class="stage-title" data-i18n="pipeline.step4">Keçid</strong>
+                                        <span class="stage-desc" data-i18n="ui.54">Gözlənilir</span>
+                                    </div>
+                                    <div class="stage-item" id="stage-5" role="listitem" data-state="waiting">
+                                        <span class="stage-icon" aria-hidden="true"></span>
+                                        <strong class="stage-title" data-i18n="pipeline.step5">Başlatma</strong>
+                                        <span class="stage-desc" data-i18n="ui.54">Gözlənilir</span>
+                                    </div>
                                 </div>
-                                <div class="stage-item" id="stage-2">
-                                    <div class="uc-stage-main"><span class="stage-icon uc-stage-dot"></span><div class="uc-stage-text"><strong class="stage-title">Git Klon</strong><span class="stage-desc" data-i18n="ui.54">Gözlənilir</span></div></div><span class="stage-time">--</span>
-                                </div>
-                                <div class="stage-item" id="stage-3">
-                                    <div class="uc-stage-main"><span class="stage-icon uc-stage-dot"></span><div class="uc-stage-text"><strong class="stage-title">Build</strong><span class="stage-desc" data-i18n="ui.54">Gözlənilir</span></div></div><span class="stage-time">--</span>
-                                </div>
-                                <div class="stage-item" id="stage-4">
-                                    <div class="uc-stage-main"><span class="stage-icon uc-stage-dot"></span><div class="uc-stage-text"><strong class="stage-title">Təmizlik</strong><span class="stage-desc" data-i18n="ui.54">Gözlənilir</span></div></div><span class="stage-time">--</span>
-                                </div>
-                                <div class="stage-item" id="stage-5">
-                                    <div class="uc-stage-main"><span class="stage-icon uc-stage-dot"></span><div class="uc-stage-text"><strong class="stage-title">İşəsalma</strong><span class="stage-desc" data-i18n="ui.54">Gözlənilir</span></div></div><span class="stage-time">--</span>
-                                </div>
-                                </div>
-                                <div style="display: flex; align-items: center; gap: 0.6rem; flex-shrink: 0;">
+                                <div class="build-actions">
                                     <span id="last-update-badge"
                                         style="font-size: 0.72rem; color: var(--text-secondary); font-family: monospace;"></span>
                                     <span id="stream-status-dot"

@@ -7,6 +7,7 @@ let lastCommittedLog = '';
 let currentLogOffset = 0;
 let currentLogRevision = null;
 let accumulatedDeployLogs = '';
+let currentDeploymentFinishedAt = null;
 let consecutivePollFailures = 0;
 const LOG_CHUNK_LIMIT = 65536;
 const MAX_CONSECUTIVE_POLL_FAILURES = 10;
@@ -97,16 +98,7 @@ async function deployApp(id, noCache = true) {
         if (terminal) terminal.innerHTML = '<span style="color: #00d2ff; font-weight: 500;">🚀 Yeni yayım başladılır, zəhmət olmasa gözləyin...</span>\n';
         
         // Reset all stages immediately
-        document.querySelectorAll('.stage-item').forEach(el => {
-            el.style.opacity = '0.4';
-            el.style.color = 'var(--text-secondary)';
-            const iconEl = el.querySelector('.stage-icon');
-            if (iconEl) iconEl.innerHTML = '⚪';
-            const timeEl = el.querySelector('.stage-time');
-            if (timeEl) timeEl.innerText = '--';
-            const descEl = el.querySelector('.stage-desc');
-            if (descEl) descEl.innerText = (window.mdI18n ? (descEl.setAttribute("data-i18n", "ui.54"), window.mdI18n.t("ui.54")) : 'Gözlənilir');
-        });
+        updateDeploymentStages('');
         const statusDot = document.getElementById('stream-status-dot');
         if (statusDot) {
             statusDot.innerText = (window.mdI18n ? (statusDot.setAttribute("data-i18n", "ui.29"), window.mdI18n.t("ui.29")) : 'Başladılır...');
@@ -233,17 +225,11 @@ function viewLogs(appId, switchMainTab = true, specificDeployId = null) {
     
     // Reset global deployment timing variables
     currentDeploymentCreatedAt = null;
+    currentDeploymentFinishedAt = null;
     currentDeploymentStatus = null;
 
     // Reset all stages to pending on start
-    document.querySelectorAll('.stage-item').forEach(el => {
-        el.style.opacity = '0.4';
-        el.style.color = 'var(--text-secondary)';
-        const iconEl = el.querySelector('.stage-icon');
-        if (iconEl) iconEl.innerHTML = '⚪';
-        const timeEl = el.querySelector('.stage-time');
-        if (timeEl) timeEl.innerText = '--';
-    });
+    updateDeploymentStages('');
 
     // Default to showing Build content tab
     switchLogPanel('build');
@@ -348,6 +334,7 @@ function viewLogs(appId, switchMainTab = true, specificDeployId = null) {
 
                 consecutivePollFailures = 0;
                 currentDeploymentCreatedAt = latest.created_at;
+                currentDeploymentFinishedAt = latest.finished_at || null;
                 currentDeploymentStatus = latest.status;
                 if (typeof latest.revision === 'number') {
                     currentLogRevision = latest.revision;
@@ -396,7 +383,7 @@ function viewLogs(appId, switchMainTab = true, specificDeployId = null) {
                 }
 
                 // Update UI stage indicators based on accumulated log contents
-                updateDeploymentStages(accumulatedDeployLogs || '', latest.status);
+                updateDeploymentStages(accumulatedDeployLogs || '', latest.has_more ? null : latest.status);
 
                 if (latest.has_more) {
                     // Böyük loq və ya ləğv/bitmə son hissəsi qalanda dərhal qalan delta hissəsini çək
@@ -407,13 +394,12 @@ function viewLogs(appId, switchMainTab = true, specificDeployId = null) {
                     }
                     if (typeof loadApplications === 'function') loadApplications();
                     if (cBtn) cBtn.style.display = 'none';
-                    if (updateBadgeTimer) { clearInterval(updateBadgeTimer); updateBadgeTimer = null; }
                     const badgeEl = document.getElementById('last-update-badge');
                     const dotEl = document.getElementById('stream-status-dot');
                     const sBanner = document.getElementById('stuck-warning-banner');
                     if (sBanner) sBanner.style.display = 'none';
                     if (badgeEl) {
-                        badgeEl.innerText = `Yayım tamamlandı${getDeploymentTotalTime()}`;
+                        badgeEl.innerText = getDeploymentTotalTime();
                     }
                     if (dotEl) {
                         if (latest.status === 'success') {
@@ -421,6 +407,10 @@ function viewLogs(appId, switchMainTab = true, specificDeployId = null) {
                             dotEl.style.color = 'var(--success-color)';
                             const linkBtn = document.getElementById('deploy-app-link-btn');
                             if (linkBtn) linkBtn.style.display = 'inline-block';
+                        } else if (latest.status === 'cancelled' || latest.status === 'failed') {
+                            setPipelineText(dotEl, latest.status === 'cancelled' ? 'ui.55' : 'pipeline.error',
+                                latest.status === 'cancelled' ? 'Ləğv edildi' : 'Xəta');
+                            dotEl.style.color = latest.status === 'cancelled' ? '#f59e0b' : 'var(--danger-color)';
                         } else if (latest.status === 'stopped') {
                             dotEl.innerText = (window.mdI18n ? (dotEl.setAttribute("data-i18n", "ui.33"), window.mdI18n.t("ui.33")) : 'Dayandırıldı ⚪');
                             dotEl.style.color = '#757575';
@@ -428,18 +418,6 @@ function viewLogs(appId, switchMainTab = true, specificDeployId = null) {
                             dotEl.innerText = (window.mdI18n ? (dotEl.setAttribute("data-i18n", "ui.34"), window.mdI18n.t("ui.34")) : 'Dayandırıldı ❌');
                             dotEl.style.color = 'var(--danger-color)';
                         }
-                    }
-                    if (latest.status === 'cancelled') {
-                        document.querySelectorAll('.stage-item').forEach(el => {
-                            const iconEl = el.querySelector('.stage-icon');
-                            if (iconEl && (iconEl.querySelector('.md-loader') || iconEl.innerHTML === '⚪')) {
-                                el.style.opacity = '1.0';
-                                el.style.color = '#ff1744';
-                                iconEl.innerHTML = '❌';
-                                const timeEl = el.querySelector('.stage-time');
-                                if (timeEl) timeEl.innerText = (window.mdI18n ? (timeEl.setAttribute("data-i18n", "ui.55"), window.mdI18n.t("ui.55")) : 'Ləğv edildi');
-                            }
-                        });
                     }
                 } else if (latest.status === 'cancelled') {
                     const dotEl = document.getElementById('stream-status-dot');
@@ -495,51 +473,24 @@ function viewLogs(appId, switchMainTab = true, specificDeployId = null) {
     initLogs();
 }
 
-function parseSqliteUtcDate(sqliteStr) {
-    if (!sqliteStr) return null;
-    const isoStr = sqliteStr.trim().replace(" ", "T") + "Z";
-    const d = new Date(isoStr);
-    return isNaN(d.getTime()) ? null : d;
+function parseSqliteUtcDate(value) {
+    if (!value) return null;
+    const iso = value.trim().replace(' ', 'T');
+    const date = new Date(/(?:Z|[+-]\d\d:\d\d)$/i.test(iso) ? iso : iso + 'Z');
+    return Number.isNaN(date.getTime()) ? null : date;
 }
 
 function getDeploymentTotalTime() {
-    if (currentDeploymentCreatedAt) {
-        const start = parseSqliteUtcDate(currentDeploymentCreatedAt);
-        if (start) {
-            let diffMs = 0;
-            if (currentDeploymentStatus === 'queued' || currentDeploymentStatus === 'building' || currentDeploymentStatus === 'deploying') {
-                diffMs = Date.now() - start.getTime();
-            } else {
-                let totalSec = 0;
-                document.querySelectorAll('.stage-item').forEach(el => {
-                    const timeEl = el.querySelector('.stage-time');
-                    if (!timeEl) return;
-                    const txt = timeEl.innerText.trim();
-                    if (txt === '--' || txt === 'Gedir...' || txt === 'Xəta' || txt === 'Ləğv edildi') return;
-                    if (txt.includes('ms')) totalSec += parseFloat(txt) / 1000;
-                    else if (txt.includes('m')) {
-                        const parts = txt.split('m');
-                        totalSec += (parseInt(parts[0]) || 0) * 60 + (parseInt(parts[1]) || 0);
-                    } else if (txt.includes('s')) totalSec += parseFloat(txt) || 0;
-                });
-                if (totalSec > 0) {
-                    totalSec = Math.round(totalSec);
-                    return totalSec >= 60 ? ` (Toplam vaxt: ${Math.floor(totalSec/60)}d ${totalSec%60}s)` : ` (Toplam vaxt: ${totalSec}s)`;
-                }
-                // Fallback: əgər bitibsə amma loqlar tam deyilsə (məs. ilk anlar)
-                return '';
-            }
-            
-            let totalSec = Math.max(0, Math.round(diffMs / 1000));
-            if (totalSec >= 60) {
-                const m = Math.floor(totalSec / 60);
-                const s = totalSec % 60;
-                return ` (Toplam vaxt: ${m}d ${s}s)`;
-            }
-            return ` (Toplam vaxt: ${totalSec}s)`;
-        }
-    }
-    return '';
+    const start = parseSqliteUtcDate(currentDeploymentCreatedAt);
+    const live = ['queued', 'building', 'deploying'].includes(currentDeploymentStatus);
+    const end = parseSqliteUtcDate(currentDeploymentFinishedAt) || (live ? new Date() : null);
+    if (!start || !end || end < start) return '';
+    const seconds = Math.floor((end - start) / 1000);
+    const mm = Math.floor(seconds / 60) % 60;
+    const parts = [mm, seconds % 60];
+    if (seconds >= 3600) parts.unshift(Math.floor(seconds / 3600));
+    return (window.mdI18n?.t('pipeline.duration') || 'Müddət') + ' ' +
+        parts.map(part => String(part).padStart(2, '0')).join(':');
 }
 
 // Timer for update badge
@@ -551,7 +502,9 @@ function startUpdateBadgeTimer() {
         const badge = document.getElementById('last-update-badge');
         const stuckBanner = document.getElementById('stuck-warning-banner');
         if (badge) {
-            badge.innerText = `Son yeniləmə: ${secAgo}s əvvəl${getDeploymentTotalTime()}`;
+            const updated = window.mdI18n?.t('pipeline.updated') || 'Son yeniləmə';
+            const clock = new Date(lastUpdateTime).toTimeString().slice(0, 8);
+            badge.innerText = [updated + ' ' + clock, getDeploymentTotalTime()].filter(Boolean).join(' · ');
         }
         if (secAgo >= 180 && stuckBanner) {
             stuckBanner.style.display = 'block';
@@ -603,115 +556,63 @@ function formatLogsToHtml(rawLogs) {
 }
 
 // Koyeb-style stage parser based on log keywords
+function setPipelineText(el, key, fallback) {
+    if (!el) return;
+    el.setAttribute('data-i18n', key);
+    el.textContent = window.mdI18n?.t(key) || fallback;
+}
+
+// Match controller markers only, not Docker build output like "#7 [2/5] COPY".
+function deploymentStageStates(logText, status) {
+    let current = /^(?:Connecting to server|\[0\/5\])/m.test(logText) ? 1 : 0;
+    for (const match of logText.matchAll(/^\[([1-5])\/5\]\s/gm)) {
+        current = Math.max(current, Number(match[1]));
+    }
+    const image = /^\[2\/5\] Registry |^\[3\/5\] Docker build mərhələsi keçildi/m.test(logText);
+    const closed = ['failed', 'cancelled', 'stopped'].includes(status);
+    return [1, 2, 3, 4, 5].map(step => {
+        if (step === 3 && image && (current >= 3 || status === 'success')) return 'skipped';
+        if (status === 'success' || step < current) return 'done';
+        if (step === current) {
+            if (status === 'failed') return 'error';
+            return closed ? 'cancelled' : 'running';
+        }
+        return closed ? 'skipped' : 'waiting';
+    });
+}
+
 function updateDeploymentStages(logText, deployStatus = null) {
-    const stages = [
-        {
-            id: 'stage-1',
-            startPattern: 'Connecting to server',
-            endPattern: '[SUCCESS] Workspace directory created',
-            errorPattern: '[ERROR] Directory prep failed',
-            pendingDesc: 'Uzaq server hazırlanır...',
-            successDesc: 'Uzaq server hazırlandı',
-            failedDesc: 'Hazırlıq alınmadı',
-            defaultTime: '2s'
-        },
-        {
-            id: 'stage-2',
-            startPattern: '[2/5] Git repository',
-            endPattern: '[SUCCESS] Repository cloned',
-            errorPattern: '[ERROR] Git checkout failed',
-            pendingDesc: 'Git repozitoriya klonlanır...',
-            successDesc: 'Repozitoriya uğurla klonlandı',
-            failedDesc: 'Klonlama alınmadı',
-            defaultTime: '2s'
-        },
-        {
-            id: 'stage-3',
-            startPattern: '[3/5] Docker image build',
-            endPattern: '[SUCCESS] Docker image',
-            errorPattern: '[ERROR] Docker build failed',
-            pendingDesc: 'Docker imici yığılır...',
-            successDesc: 'Docker imici yığıldı',
-            failedDesc: 'Build uğursuz oldu',
-            getTime: (text) => {
-                // Docker build done saniyəsini axtarır (məs: DONE 8.9s və ya DONE 129s)
-                const match = text.match(/DONE\s+([\d.]+(?:s|ms))/i);
-                return match ? match[1] : '93s';
-            }
-        },
-        {
-            id: 'stage-4',
-            startPattern: '[4/5]',
-            endPattern: '[5/5]',
-            errorPattern: null,
-            pendingDesc: 'Köhnə konteynerlər silinir...',
-            successDesc: 'Köhnə konteynerlər təmizləndi',
-            failedDesc: 'Təmizlik alınmadı',
-            defaultTime: '1s'
-        },
-        {
-            id: 'stage-5',
-            startPattern: '[5/5] Yeni konteyner',
-            endPattern: '[SUCCESS] T', // matches Tətbiq or TЙ™tbiq
-            errorPattern: '[ERROR] Docker run command failed',
-            pendingDesc: 'Yeni konteyner başladılır...',
-            successDesc: 'Tətbiq uğurla işə salındı',
-            failedDesc: 'Başlatmaq alınmadı',
-            defaultTime: '1s'
-        }
-    ];
-
-    let anyFailed = false;
-
-    stages.forEach((stage) => {
-        const el = document.getElementById(stage.id);
+    const captions = {
+        waiting: 'Gözlənilir', running: 'İcra olunur', done: 'Tamamlandı',
+        skipped: 'Buraxıldı', cancelled: 'Ləğv edildi', error: 'Xəta'
+    };
+    const icons = {
+        waiting: '<circle cx="10" cy="10" r="5"/>',
+        skipped: '<path d="M5 10h10"/>',
+        cancelled: '<rect x="5" y="5" width="10" height="10" rx="2"/>'
+    };
+    deploymentStageStates(logText, deployStatus).forEach((state, index) => {
+        const el = document.getElementById('stage-' + (index + 1));
         if (!el) return;
-
-        const iconEl = el.querySelector('.stage-icon');
-        const descEl = el.querySelector('.stage-desc');
-        const timeEl = el.querySelector('.stage-time');
-
-        const hasStarted = logText.includes(stage.startPattern);
-        const hasEnded = logText.includes(stage.endPattern);
-        const hasFailed = stage.errorPattern ? logText.includes(stage.errorPattern) : false;
-        const isGlobalFailed = deployStatus === 'failed' || deployStatus === 'cancelled';
-
-        if (hasFailed || anyFailed || (isGlobalFailed && !hasEnded)) {
-            el.style.opacity = '1.0';
-            el.style.color = '#ff1744'; // danger color
-            iconEl.innerHTML = '<svg style="width:12px;height:12px;stroke:#ff1744;fill:none;stroke-width:2.5;stroke-linecap:round;stroke-linejoin:round;" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>';
-            if (descEl) if (window.mdI18n) window.mdI18n.bindText(descEl, stage.failedDesc); else descEl.innerText = stage.failedDesc;
-            timeEl.innerText = 'Xəta';
-            anyFailed = true;
-        } else if (hasEnded) {
-            el.style.opacity = '1.0';
-            el.style.color = '#00e676'; // success color
-            iconEl.innerHTML = '<svg style="width:12px;height:12px;stroke:#00e676;fill:none;stroke-width:2.5;stroke-linecap:round;stroke-linejoin:round;" viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"/></svg>';
-            if (descEl) if (window.mdI18n) window.mdI18n.bindText(descEl, stage.successDesc); else descEl.innerText = stage.successDesc;
-
-            // Vaxtı təyin etmək
-            if (stage.getTime) {
-                timeEl.innerText = stage.getTime(logText);
-            } else {
-                timeEl.innerText = stage.defaultTime;
-            }
-        } else if (hasStarted) {
-            el.style.opacity = '1.0';
-            el.style.color = '#00d2ff'; // accent color
-            iconEl.innerHTML = '<span class="md-loader" aria-hidden="true"></span>';
-            if (descEl) if (window.mdI18n) window.mdI18n.bindText(descEl, stage.pendingDesc); else descEl.innerText = stage.pendingDesc;
-            timeEl.innerText = 'Gedir...';
+        const icon = el.querySelector('.stage-icon');
+        if (el.dataset.state === state && icon.firstElementChild) return;
+        const live = el.dataset.state === 'running';
+        el.dataset.state = state;
+        if (state === 'done' || state === 'error') {
+            // History shows the resting frame. Only a live stage plays the outcome.
+            const result = document.createElement('span');
+            result.className = 'md-stage-result' + (live ? ' is-playing' : '');
+            icon.replaceChildren(result);
         } else {
-            el.style.opacity = '0.4';
-            el.style.color = 'var(--text-secondary)';
-            iconEl.innerHTML = '<span style="width:6px;height:6px;border-radius:50%;background:rgba(255,255,255,0.3);display:inline-block;"></span>';
-            if (descEl) descEl.innerText = (window.mdI18n ? (descEl.setAttribute("data-i18n", "ui.54"), window.mdI18n.t("ui.54")) : 'Gözlənilir');
-            timeEl.innerText = '--';
+            icon.innerHTML = state === 'running' ? '<span class="md-loader"></span>' :
+                '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' + icons[state] + '</svg>';
         }
+        setPipelineText(el.querySelector('.stage-desc'), state === 'cancelled' ? 'ui.55' : 'pipeline.' + state, captions[state]);
     });
 }
 
 function stopLogPolling() {
+    if (updateBadgeTimer) { clearInterval(updateBadgeTimer); updateBadgeTimer = null; }
     isLogPollingActive = false;
     isFetchingLogs = false;
     currentLogOffset = 0;

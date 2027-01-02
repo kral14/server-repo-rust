@@ -1,5 +1,6 @@
 precision highp float;
 uniform sampler2D shape;
+uniform bool stageSuccess;
 uniform float clockTime,fill,idle,day,fail,pulse,pixel,kick,fade;
 varying vec2 point;
 #define T clockTime
@@ -235,5 +236,7 @@ void main(){
  if(z>-pixel){
     col=mix(col,pilot(q,z)+white*boost*.14*glow(q.x+6.,3.),cover(z));alpha=mix(alpha,1.,cover(z));
  }
+ // Keep neutral highlights and shift the blue glass to emerald on completed stages.
+ if(stageSuccess) col=vec3(col.r,col.b,mix(col.g,col.b,.18));
  gl_FragColor=vec4(col,alpha);
 }

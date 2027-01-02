@@ -2990,33 +2990,104 @@ body:has(.main-content > :is(#tab-applications,#tab-app-details).active) .sideba
     gap: 8px !important;
     border-radius: var(--uc-radius) var(--uc-radius) 0 0;
 }
-#subtab-logs #stages-container { gap: 4px !important; }
-#subtab-logs .stage-item {
+#subtab-logs { container: deployLogs / inline-size; }
+#subtab-logs .logs-tabs-container > div { min-width: 0; max-width: 100%; }
+#subtab-logs .logs-tabs-container label { font-size: 12px; color: var(--uc-muted); white-space: nowrap; margin: 0; }
+#subtab-logs #log-deployment-selector { min-width: 0; }
+#subtab-logs .build-toolbar {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    width: 100%;
+    box-sizing: border-box;
+}
+#stages-container {
+    display: grid;
+    grid-template-columns: repeat(5,minmax(0,1fr));
+    gap: 5px;
+}
+#stages-container .stage-item {
     display: flex;
+    position: relative;
     align-items: center;
-    justify-content: space-between;
-    flex: 1;
-    min-width: 0;
-    opacity: 0.55;
-    padding: 2px 6px;
-    border-radius: 5px;
-    background: rgba(255,255,255,0.025);
-    font-size: 11px;
-    transition: opacity 140ms ease;
+    justify-content: center;
+    gap: 6px;
+    padding: 5px 3px;
+    background: color-mix(in srgb,currentColor 6%,transparent);
+    border: 1px solid transparent;
+    border-radius: 6px;
+    color: var(--uc-muted);
 }
-#subtab-logs .uc-stage-main { display: flex; align-items: center; gap: 5px; min-width: 0; overflow: hidden; }
-#subtab-logs .uc-stage-dot {
-    width: 7px;
-    height: 7px;
-    border-radius: 50%;
-    background: var(--uc-muted);
-    flex-shrink: 0;
-    display: inline-block;
+#stages-container .stage-icon {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: 22px;
+    height: 22px;
+    position: relative;
+    grid-template: 22px / 22px;
 }
-#subtab-logs .uc-stage-text { display: flex; align-items: baseline; gap: 4px; min-width: 0; overflow: hidden; }
-#subtab-logs .stage-title { font-size: 11px; font-weight: 600; color: var(--uc-ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-#subtab-logs .stage-desc { font-size: 10px; color: var(--uc-muted); white-space: nowrap; }
-#subtab-logs .stage-time { font-family: ui-monospace, monospace; font-size: 10px; color: var(--uc-muted); flex-shrink: 0; }
+#stages-container .stage-icon svg { width: 17px; height: 17px; }
+#stages-container .md-loader {
+    --md-flight-size: 28px;
+    margin: 0;
+    grid-area: 1 / 1;
+}
+/* The result is the same crystal D as the panel meter, frozen on frame 60. */
+#stages-container .md-stage-result {
+    grid-area: 1 / 1;
+    width: 28px;
+    height: 28px;
+    background: no-repeat 100% 0 / 6000% 100%;
+}
+#stages-container [data-state="done"] .md-stage-result {
+    background-image: url("/media/md-stage-success.webp?v=2");
+}
+#stages-container [data-state="error"] .md-stage-result {
+    background-image: url("/media/md-stage-error.webp");
+}
+@media (prefers-reduced-motion: no-preference) {
+    #stages-container .md-loader { --md-flight: url("/media/md-stage.webp"); }
+    #stages-container .md-stage-result.is-playing {
+        animation: md-stage-outcome 2.36s steps(59, end);
+    }
+}
+@keyframes md-stage-outcome {
+    from { background-position: 0 0; }
+    to { background-position: 100% 0; }
+}
+#stages-container .stage-title { font-family: inherit; font-size: 12px; font-weight: 600; line-height: 1.3; }
+#stages-container .stage-desc { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+#stages-container [data-state="done"] { color: var(--success-color, #36d59a); }
+#stages-container [data-state="done"] .stage-title { color: var(--uc-ink); }
+#stages-container [data-state="running"] { color: var(--brand, #50d9ff); border-color: color-mix(in srgb,currentColor 40%,transparent); }
+#stages-container [data-state="error"] { color: var(--danger-color, #ff526b); }
+#stages-container [data-state="cancelled"] { color: #e39722; }
+#subtab-logs .build-actions { display: flex; align-items: center; justify-content: end; gap: 8px; min-width: 0; }
+#subtab-logs #stream-status-dot { font-size: 12px !important; }
+#subtab-logs #last-update-badge { font-size: 11px !important; font-variant-numeric: tabular-nums; }
+#subtab-logs .build-actions button { flex: none; }
+@container deployLogs (max-width: 1280px) {
+    #subtab-logs .build-toolbar { grid-template-columns: minmax(0,1fr); }
+    #subtab-logs #last-update-badge { margin-right: auto; }
+}
+@container deployLogs (max-width: 720px) {
+    #subtab-logs .logs-tabs-container > div { width: 100%; }
+    #subtab-logs .log-tab-btn { flex: 1; justify-content: center; white-space: normal; height: auto; min-height: 32px; padding: 4px !important; }
+    #subtab-logs #log-deployment-selector { flex: 1; margin-left: auto; }
+    #subtab-logs .build-actions { flex-wrap: wrap; gap: 5px; }
+    #stages-container .stage-item { flex-direction: column; gap: 2px; }
+    #stages-container .stage-title { font-size: 11px; text-align: center; overflow-wrap: anywhere; max-width: 100%; }
+    #subtab-logs #stream-status-dot { margin-right: auto; }
+    #subtab-logs .build-actions button { min-width: 32px; height: 32px !important; justify-content: center; }
+}
+@container deployLogs (max-width: 530px) {
+    #subtab-logs .build-toolbar { padding: 5px !important; gap: 5px !important; }
+    #subtab-logs #last-update-badge:not(:empty) { width: 100%; font-size: 10px !important; }
+    #subtab-logs #stream-status-dot { flex: 1; }
+    #stages-container { gap: 2px; }
+    #stages-container .stage-title { font-size: 10px; }
+    #stages-container .stage-item { padding: 3px 0; }
+}
 #subtab-logs .btn-sm { height: 26px !important; padding: 0 8px !important; font-size: 11.5px !important; border-radius: 5px !important; }
 
 /* 6. Sazlamalar v2 — Ultra Compact Master-Detail */
@@ -3610,7 +3681,6 @@ body:has(.main-content > :is(#tab-applications,#tab-app-details).active) .sideba
     #subtab-settings .sv2 .uc-segmented { width: 100%; }
     #subtab-settings .sv2 .uc-seg-btn { flex: 1; justify-content: center; }
     #subtab-settings .sv2 .env-var-row-settings { flex-wrap: wrap; }
-    #subtab-logs #stages-container { overflow-x: auto; }
 }
 
 /* =====================================================================

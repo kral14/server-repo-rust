@@ -1,5 +1,14 @@
 [
   {
+    "version": "v1.0.207",
+    "date": "02.01.2027 18:28",
+    "changes": [
+      "Yayım loqlarında mərhələlər, vaxt və idarəetmə düymələri ekranın eninə uyğun düzülür.",
+      "MD loqosu aktiv mərhələdə mavi, uğurlu mərhələdə yaşıl, xəta olduqda qırmızı animasiya göstərir.",
+      "Yayım müddəti başlanğıc və bitmə vaxtlarına əsasən hesablanır. Hazır imic, ləğv və xəta zamanı buraxılan mərhələlər ayrıca göstərilir."
+    ]
+  },
+  {
     "version": "v1.0.206",
     "date": "02.01.2027 17:44",
     "changes": [
