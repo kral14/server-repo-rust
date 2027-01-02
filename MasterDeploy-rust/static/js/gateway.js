@@ -110,6 +110,7 @@ async function refreshLocalGateways() {
     form.dataset.app = '';
     document.getElementById('gateway-list').replaceChildren();
     const message = document.getElementById('gateway-message');
+    message.classList.add('md-loading');
     message.textContent = 'Yerli portlar yüklənir…';
     try {
         const [names, routes] = await Promise.all([
@@ -160,6 +161,8 @@ async function refreshLocalGateways() {
     } catch (error) {
         if (current()) message.textContent = error.status === 403 && error.message.includes('MasterGateway aktiv deyil')
             ? 'Modullar bölməsində MasterGateway quraşdırın.' : error.message;
+    } finally {
+        if(current()) message.classList.remove('md-loading');
     }
 }
 

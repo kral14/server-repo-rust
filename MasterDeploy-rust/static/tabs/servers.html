@@ -9,10 +9,13 @@
                     </div>
 
                     <!-- Complete Unified Global Toolbar Container -->
-                    <div id="global-server-toolbar" style="display: flex; align-items: center; gap: 0.4rem; background: rgba(10, 12, 20, 0.75); backdrop-filter: blur(10px); padding: 0.4rem 0.8rem; border-radius: 12px; border: 1px solid var(--card-border); box-shadow: 0 4px 20px rgba(0,0,0,0.4);">
+                    <div id="global-server-toolbar" style="display: flex; flex-wrap:wrap; max-width:100%; align-items: center; gap: 0.4rem; background: rgba(10, 12, 20, 0.75); backdrop-filter: blur(10px); padding: 0.4rem 0.8rem; border-radius: 12px; border: 1px solid var(--card-border); box-shadow: 0 4px 20px rgba(0,0,0,0.4);">
                         <button class="toolbar-btn" onclick="executeGlobalServerAction('edit')" title="Redaktə Et (Seçilmiş Server)" style="background: transparent; border: none; color: #00d2ff; padding: 0.35rem 0.6rem; cursor: pointer; border-radius: 6px; display: inline-flex; align-items: center; justify-content: center; transition: all 0.2s;" onmouseover="this.style.background='rgba(0,210,255,0.15)'" onmouseout="this.style.background='transparent'"><i data-lucide="edit-3" style="width: 16px; height: 16px;"></i></button>
                         
-                        <button class="toolbar-btn" onclick="executeGlobalServerAction('console')" title="SSH Konsolu" style="background: transparent; border: none; color: #4ade80; padding: 0.35rem 0.6rem; cursor: pointer; border-radius: 6px; display: inline-flex; align-items: center; justify-content: center; transition: all 0.2s;" onmouseover="this.style.background='rgba(74,222,128,0.15)'" onmouseout="this.style.background='transparent'"><i data-lucide="terminal" style="width: 16px; height: 16px;"></i></button>
+                        <button type="button" class="toolbar-btn md-ssh-action" onclick="executeGlobalServerAction('tools')" title="Alətlər" aria-label="Alətlər" disabled><i data-lucide="wrench" aria-hidden="true"></i></button>
+                        <button type="button" class="toolbar-btn md-ssh-action" onclick="executeGlobalServerAction('console')" title="Terminal" aria-label="Terminal" disabled><i data-lucide="terminal" aria-hidden="true"></i></button>
+                        <button type="button" class="toolbar-btn" style="display:inline-flex;background:transparent;color:#9cb0c8;border:0;cursor:pointer" title="Bağlantı jurnalı" onclick="executeGlobalServerAction('history')"><i data-lucide="scroll-text" style="width:16px;height:16px"></i></button>
+
                         
                         <button class="toolbar-btn" onclick="executeGlobalServerAction('volumes')" title="Docker Volumları (Disk)" style="background: transparent; border: none; color: #38bdf8; padding: 0.35rem 0.6rem; cursor: pointer; border-radius: 6px; display: inline-flex; align-items: center; justify-content: center; transition: all 0.2s;" onmouseover="this.style.background='rgba(56,189,248,0.15)'" onmouseout="this.style.background='transparent'"><i data-lucide="hard-drive" style="width: 16px; height: 16px;"></i></button>
                         

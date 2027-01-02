@@ -20,8 +20,6 @@
 #update-overlay .mu-target{color:var(--mu-dim);font-size:13px;font-variant-numeric:tabular-nums}
 #update-overlay .mu-state{margin:8px 0 6px;font-size:16px}
 #update-overlay .mu-state i{flex:none;width:8px;height:8px;border-radius:50%;background:var(--mu-accent)}
-#update-overlay:is([data-mode="running"],[data-mode="waiting"]) i{animation:mu-pulse 1.4s infinite}
-@keyframes mu-pulse{50%{box-shadow:0 0 0 5px #77caff25}}
 #update-overlay b{margin-left:auto;color:var(--mu-accent);font-variant-numeric:tabular-nums;font-size:19px}
 #update-overlay progress{display:block;appearance:none;width:100%;border:none;border-radius:8px;height:6px;overflow:hidden;background:#27344a}
 #update-overlay progress::-webkit-progress-bar{background:#27344a}

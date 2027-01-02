@@ -818,9 +818,12 @@ pub fn validate_csrf(headers: &HeaderMap, method: &Method, auth_config: &AuthCon
 // Require Auth Middleware
 // ---------------------------------------------------------------------------
 
+#[derive(Clone)]
+pub(crate) struct VerifiedSession(pub String);
+
 pub async fn require_auth_middleware(
     State(state): State<AppState>,
-    req: Request<Body>,
+    mut req: Request<Body>,
     next: Next,
 ) -> Result<Response, StatusCode> {
     let path = req.uri().path().to_string();
@@ -892,7 +895,10 @@ pub async fn require_auth_middleware(
     .await;
 
     match session_row {
-        Ok(Some(_)) => Ok(next.run(req).await),
+        Ok(Some(_)) => {
+            req.extensions_mut().insert(VerifiedSession(token_hash));
+            Ok(next.run(req).await)
+        },
         Ok(None) => {
             // Vaxtı bitmiş və ya tapılmayan sessiyanı təmizlə
             let _ = sqlx::query("DELETE FROM sessions WHERE token_hash = ?")

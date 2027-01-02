@@ -26,7 +26,7 @@
     <link rel="stylesheet" href="/style.css?v=26">
     <link rel="icon" type="image/svg+xml" href="/masterdeploy.svg">
     <!-- Lucide Icons -->
-    <script src="https://unpkg.com/lucide@latest/dist/umd/lucide.min.js"></script>
+    <script src="/vendor/dashboard/lucide.min.js?v=1.98.0"></script>
     <script>
         // Prevent theme flashing on load
         const savedTheme = localStorage.getItem('theme') || 'dark';
@@ -394,7 +394,7 @@
         </div>
     </div>
 
-    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <script src="/vendor/dashboard/chart.umd.js?v=4.6.5"></script>
     <script>
         // Qlobal fallback - hər hansı modul hələ yüklənməyibsə belə interfeysin çökməsinin qarşısını alır
         window.addActivityLog = window.addActivityLog || function(msg, type, mod) { console.log('[LOG-FALLBACK]', msg, type, mod); };
@@ -402,7 +402,9 @@
     <script src="/js/i18n.js?v=2"></script>
     <script src="/js/window_manager.js?v=11"></script>
     <script src="/js/activity_logs.js?v=6"></script>
-    <script src="/js/servers_module.js?v=6"></script>
+    <link rel="stylesheet" href="/server-terminal.css?v=1">
+    <script src="/js/server_terminal.js?v=1"></script>
+    <script src="/js/servers_module.js?v=7"></script>
     <script src="/js/applications_module.js?v=10"></script>
     <script src="/js/wizard_module.js?v=7"></script>
     <script src="/js/deploy_terminal.js?v=3"></script>
@@ -412,7 +414,7 @@
     <script src="/js/public_gateway.js?v=8"></script>
     <script src="/js/gateway.js?v=6"></script>
     <script src="/js/wireguard.js?v=3"></script>
-    <script src="/js/plugins.js?v=16"></script>
+    <script src="/js/plugins.js?v=17"></script>
     <script src="/js/ssh_keys_helpers.js?v=4"></script>
     <script src="/js/background_services.js?v=19"></script>
     <script src="/js/keys_tokens.js?v=5"></script>

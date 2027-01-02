@@ -70,7 +70,7 @@ async function loadAutoDeployCenter(isSilent = false) {
     if (!isSilent && !isAlreadyRendered) {
         container.innerHTML = `
             <div style="text-align: center; padding: 2.5rem; color: var(--text-secondary);">
-                <div style="display: inline-block; animation: spin 1s linear infinite; margin-bottom: 0.5rem;">🔄</div>
+                <div><span class="md-loader md-loader-large" aria-hidden="true"></span></div>
                 <div>Bütün layihələrin və arxa plan servislərinin statusları oxunur...</div>
             </div>
         `;
@@ -319,7 +319,7 @@ async function updateAppAutoDeployQuick(appId, interval, timeout, enabled) {
 async function triggerCheckAllAutoDeploy(btn) {
     const origText = btn.innerHTML;
     btn.disabled = true;
-    btn.innerHTML = `<span>⏳ Hamısı Yoxlanılır...</span>`;
+    btn.innerHTML = `<span class="md-loading">Hamısı Yoxlanılır...</span>`;
 
     try {
         const res = await fetch('/api/applications/check-all-deploy', { method: 'POST' });
@@ -341,7 +341,7 @@ async function triggerCheckAllAutoDeploy(btn) {
 async function checkMasterDeployCoreUpdate(btn) {
     const origText = btn.innerHTML;
     btn.disabled = true;
-    btn.innerHTML = `<span>⏳ Yoxlanılır...</span>`;
+    btn.innerHTML = `<span class="md-loading">Yoxlanılır...</span>`;
 
     const statusEl = document.getElementById('ad-core-status-text');
     const badgeEl = document.getElementById('ad-core-version-badge');
@@ -645,45 +645,16 @@ async function startServerCleanProcess(btn) {
 
     if (btn) {
         btn.disabled = true;
-        btn.innerHTML = '⏳ Təmizlənir...';
+        btn.innerHTML = '<span class="md-loading">Təmizlənir...</span>';
     }
     if (termStatus) {
-        termStatus.textContent = '🔄 Təmizləmə gedir...';
+        termStatus.classList.add('md-loading');
+        termStatus.textContent = 'Təmizləmə gedir...';
         termStatus.style.color = '#f59e0b';
     }
     if (diffResult) diffResult.style.display = 'none';
 
-    // Canlı nöqtə animasiyası (bir-bir artıb sonra azalan və başdan başlayan dövrə)
-    let dotCount = 1;
-    let increasing = true;
-    const maxDots = 7;
-    const minDots = 1;
-
-    const renderAnimFrame = () => {
-        if (!term) return;
-        const dots = '.'.repeat(dotCount);
-        term.textContent = `[Sistem] '${serverName}' üçün əlaqə qurulur və təmizləmə skripti işə salınır...\nZəhmət olmasa gözləyin${dots}\n----------------------------------------\n`;
-        if (termStatus) {
-            termStatus.textContent = `🔄 Təmizləmə gedir${dots}`;
-        }
-    };
-
-    renderAnimFrame();
-
-    let cleanAnimInterval = setInterval(() => {
-        if (increasing) {
-            dotCount++;
-            if (dotCount >= maxDots) {
-                increasing = false;
-            }
-        } else {
-            dotCount--;
-            if (dotCount <= minDots) {
-                increasing = true;
-            }
-        }
-        renderAnimFrame();
-    }, 280);
+    if (term) term.textContent = `[Sistem] '${serverName}' üçün əlaqə qurulur və təmizləmə skripti işə salınır...\nZəhmət olmasa gözləyin…\n----------------------------------------\n`;
 
     try {
         const res = await fetch(`/api/servers/${serverId}/clean`, {
@@ -699,10 +670,6 @@ async function startServerCleanProcess(btn) {
 
         const data = await res.json();
 
-        if (cleanAnimInterval) {
-            clearInterval(cleanAnimInterval);
-            cleanAnimInterval = null;
-        }
 
         if (term) {
             term.textContent = (data.logs || 'Təmizləmə başa çatdı.') + `\n\n[Məlumat Bazası] Silinən köhnə qeydlər: ${data.db_deleted || 0} ədəd`;
@@ -751,10 +718,7 @@ async function startServerCleanProcess(btn) {
         }
         showToast('Təmizləmə zamanı xəta: ' + e.message, 'error');
     } finally {
-        if (cleanAnimInterval) {
-            clearInterval(cleanAnimInterval);
-            cleanAnimInterval = null;
-        }
+        termStatus?.classList.remove('md-loading');
         if (btn) {
             btn.disabled = false;
             btn.innerHTML = '<span>🧹 Təmizləməyə Başla</span>';

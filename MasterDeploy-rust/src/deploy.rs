@@ -2845,10 +2845,18 @@ async fn wait_gateway_ack(
                 if report_time_ok {
                     let all_ok = routes.iter().all(|(slug, primary_id, backup_id, rev)| {
                         let r = &val["routes"][slug];
-                        if r["active"].as_bool() != Some(true)
-                            || r["pending"].as_bool() != Some(false)
-                            || r["revision"].as_str() != Some(rev.as_str())
-                        {
+                        let online = r["active"].as_bool() == Some(true)
+                            && r["pending"].as_bool() == Some(false);
+                        // A broken previous target must not veto a privately verified candidate.
+                        // Never accept this proof for public readiness or container cleanup.
+                        let recovering = attempt.is_some()
+                            && primary_id == app_id && backup_id.is_none()
+                            && r["active"].as_bool() == Some(false)
+                            && r["recovery_prepared"].as_bool() == Some(true)
+                            && slug.split_once('.').is_some_and(|(_, zone)| {
+                                !zone.is_empty() && val["cloudflare_zone"].as_str() == Some(zone)
+                            });
+                        if (!online && !recovering) || r["revision"].as_str() != Some(rev.as_str()) {
                             return false;
                         }
                         let matches_role = |role: &str| {

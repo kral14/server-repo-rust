@@ -56,7 +56,7 @@ RUN mkdir -p /app/data
 RUN mkdir -p /root/.ssh && chmod 700 /root/.ssh
 
 # Default port
-LABEL io.masterdeploy.host-updater="1"
+LABEL io.masterdeploy.host-updater="1" io.masterdeploy.gateway-bundle="1"
 ENV MD_GATEWAY_PEER_FILE=1
 EXPOSE 3000
 

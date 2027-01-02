@@ -109,7 +109,7 @@ async function deployApp(id, noCache = true) {
         });
         const statusDot = document.getElementById('stream-status-dot');
         if (statusDot) {
-            statusDot.innerText = (window.mdI18n ? (statusDot.setAttribute("data-i18n", "ui.29"), window.mdI18n.t("ui.29")) : 'Başladılır... 🔄');
+            statusDot.innerText = (window.mdI18n ? (statusDot.setAttribute("data-i18n", "ui.29"), window.mdI18n.t("ui.29")) : 'Başladılır...');
             statusDot.style.color = '#00d2ff';
         }
 
@@ -123,7 +123,7 @@ async function deployApp(id, noCache = true) {
             const deployment = await res.json();
             if (deployment.status === 'queued') {
                 if (statusDot) {
-                    statusDot.innerText = (window.mdI18n ? (statusDot.setAttribute("data-i18n", "ui.28"), window.mdI18n.t("ui.28")) : 'Növbədə gözləyir ⏳');
+                    statusDot.innerText = (window.mdI18n ? (statusDot.setAttribute("data-i18n", "ui.28"), window.mdI18n.t("ui.28")) : 'Növbədə gözləyir');
                     statusDot.style.color = '#f59e0b';
                 }
                 addActivityLog(`Deploy növbəyə alındı: ${appName}`, 'deploy');
@@ -149,6 +149,7 @@ async function deployApp(id, noCache = true) {
                 terminal.innerHTML = `<span style="color: #ff9100; font-weight: 500;">${escapeHtml(errMsg)}</span>\n`;
             }
             if (statusDot) {
+                statusDot.removeAttribute('data-i18n');
                 statusDot.innerText = res.status === 429 ? 'Növbə doludur ⚠️' : 'Xəta ❌';
                 statusDot.style.color = res.status === 429 ? '#ff9100' : 'var(--danger-color)';
             }
@@ -285,7 +286,7 @@ function viewLogs(appId, switchMainTab = true, specificDeployId = null) {
         if (!currentActiveDeploymentId || currentActiveDeploymentId === 'null' || currentActiveDeploymentId === 'undefined') {
             if (terminal) terminal.innerText = "[MƏLUMAT] Bu layihə üçün hələ heç bir yayım (deploy) edilməyib.";
             const sDot = document.getElementById('stream-status-dot');
-            if (sDot) sDot.innerText = 'Yayım yoxdur';
+            if (sDot) { sDot.removeAttribute('data-i18n'); sDot.innerText = 'Yayım yoxdur'; }
             if (currentTerminalSessionId === sessionId) {
                 stopLogPolling();
             }
@@ -431,7 +432,7 @@ function viewLogs(appId, switchMainTab = true, specificDeployId = null) {
                     if (latest.status === 'cancelled') {
                         document.querySelectorAll('.stage-item').forEach(el => {
                             const iconEl = el.querySelector('.stage-icon');
-                            if (iconEl && (iconEl.innerHTML.includes('🔄') || iconEl.innerHTML === '⚪')) {
+                            if (iconEl && (iconEl.querySelector('.md-loader') || iconEl.innerHTML === '⚪')) {
                                 el.style.opacity = '1.0';
                                 el.style.color = '#ff1744';
                                 iconEl.innerHTML = '❌';
@@ -450,7 +451,7 @@ function viewLogs(appId, switchMainTab = true, specificDeployId = null) {
                     const dotEl = document.getElementById('stream-status-dot');
                     if (dotEl) {
                         if (latest.status === 'queued') {
-                            dotEl.innerText = (window.mdI18n ? (dotEl.setAttribute("data-i18n", "ui.28"), window.mdI18n.t("ui.28")) : 'Növbədə gözləyir ⏳');
+                            dotEl.innerText = (window.mdI18n ? (dotEl.setAttribute("data-i18n", "ui.28"), window.mdI18n.t("ui.28")) : 'Növbədə gözləyir');
                             dotEl.style.color = '#f59e0b';
                         } else if (latest.status === 'building') {
                             dotEl.innerText = (window.mdI18n ? (dotEl.setAttribute("data-i18n", "ui.30"), window.mdI18n.t("ui.30")) : 'Build gedir 🔨');
@@ -697,7 +698,7 @@ function updateDeploymentStages(logText, deployStatus = null) {
         } else if (hasStarted) {
             el.style.opacity = '1.0';
             el.style.color = '#00d2ff'; // accent color
-            iconEl.innerHTML = '<svg class="spin-icon" style="width:12px;height:12px;stroke:#00d2ff;fill:none;stroke-width:2.5;stroke-linecap:round;stroke-linejoin:round;animation:spin 1s linear infinite;" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg>';
+            iconEl.innerHTML = '<span class="md-loader" aria-hidden="true"></span>';
             if (descEl) if (window.mdI18n) window.mdI18n.bindText(descEl, stage.pendingDesc); else descEl.innerText = stage.pendingDesc;
             timeEl.innerText = 'Gedir...';
         } else {

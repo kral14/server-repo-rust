@@ -696,6 +696,7 @@ async function loadWizGithubRepos(forceRefresh = false, preferred = '') {
     const note = document.getElementById('wiz-gh-note');
     const remove = document.getElementById('wiz-gh-remove');
     const wanted = preferred || profiles.value || 'default';
+    note.classList.add('md-loading');
     note.textContent = 'Profillər yüklənir…';
     list.replaceChildren(new Option('Yüklənir…',''));
     list.disabled = true;
@@ -741,6 +742,8 @@ async function loadWizGithubRepos(forceRefresh = false, preferred = '') {
         if (seq!==githubRequest) return;
         note.textContent=e.message;
         if (list.disabled) list.replaceChildren(new Option('URL-i əl ilə daxil edin',''));
+    } finally {
+        if(seq===githubRequest) note.classList.remove('md-loading');
     }
 }
 

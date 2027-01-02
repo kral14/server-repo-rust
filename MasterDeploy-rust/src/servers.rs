@@ -20,6 +20,7 @@ pub fn servers_router() -> Router<AppState> {
         .route("/:server_id", get(get_server).put(update_server).delete(delete_server))
         .route("/:server_id/stats", get(get_server_stats))
         .route("/:server_id/used-ports", get(get_server_used_ports))
+        .route("/:server_id/terminal", get(crate::server_terminal::upgrade))
         .route("/:server_id/setup", post(setup_server))
         .route("/:server_id/check", get(check_server_connection))
         .route("/:server_id/volumes", get(list_server_volumes))
@@ -865,33 +866,14 @@ pub async fn setup_server(
     if ssh::is_local_ip(&server.ip) {
         return Err((StatusCode::BAD_REQUEST, "Yerli panel üçün Setup Assistant istifadə edin.".into()));
     }
-    let cmd = r#"sudo -n bash -se <<'MD_PREPARE_APP_HOST'
-set -euo pipefail
-command -v apt-get >/dev/null || { echo "Ubuntu/Debian tələb olunur" >&2; exit 1; }
-command -v systemctl >/dev/null || { echo "systemd tələb olunur" >&2; exit 1; }
-packages=()
-command -v git >/dev/null || packages+=(git)
-command -v curl >/dev/null || packages+=(curl ca-certificates)
-command -v docker >/dev/null || packages+=(docker.io)
-if (( ${#packages[@]} )); then
-    apt-get update -qq
-    DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "${packages[@]}"
-fi
-if ! docker info >/dev/null 2>&1; then systemctl enable --now docker; fi
-docker info --format '{{.ServerVersion}}'
-git --version
-curl --version >/dev/null
-mkdir -p /data/masterdeploy/apps
-if [[ -n "${SUDO_USER:-}" && "$SUDO_USER" != root ]]; then
-    chown "$SUDO_USER" /data/masterdeploy/apps
-fi
-MD_PREPARE_APP_HOST"#;
-
+    let _guard = crate::server_terminal::InstallGuard::acquire(&server.ip)
+        .map_err(|e| (StatusCode::CONFLICT, e))?;
+    let cmd = crate::server_terminal::setup_command();
     let (code, _out, err) = ssh::execute_server_command(
         &state.db,
         &state.executor,
         &server,
-        cmd,
+        &cmd,
         std::time::Duration::from_secs(900),
     )
     .await

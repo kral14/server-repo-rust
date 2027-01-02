@@ -1,0 +1,37 @@
+*{box-sizing:border-box}
+:root{color-scheme:dark;--ink:#eff7ff;--dim:#a1b2ca;--tone:#5edaff;--line:#b7d7ff26;--panel:#0d192cd9;--soft:#93baff0d;--back:radial-gradient(ellipse 44% 60% at 50% 40%,#092755 0%,#081731 46%,transparent 100%),#050b17;--track:#29394f}
+:root.light{color-scheme:light;--ink:#102246;--dim:#425b7c;--tone:#046dd0;--line:#2e568c35;--panel:#ffffffbf;--soft:#29659a0e;--back:radial-gradient(ellipse at 50% 38%,#fff,#e1efff);--track:#cad8e8}
+:root[data-mode=error]{--tone:#ff7285}
+:root.light[data-mode=error]{--tone:#dc3048}
+:root[data-mode=success]{--tone:#57ebce}
+:root.light[data-mode=success]{--tone:#008f78}
+body{margin:0;min-height:100svh;background:var(--back);color:var(--ink);font:15px "Segoe UI",system-ui,sans-serif}
+#stars{position:fixed;inset:0;pointer-events:none;z-index:-1}
+header,.actions,.brand,.modes,button,.timeline{display:flex;align-items:center}
+header{height:80px;padding:0 clamp(18px,3.5vw,72px);justify-content:space-between}
+.brand{gap:11px;font-size:20px;font-weight:650;letter-spacing:-.7px}.brand svg{width:31px}
+.actions{gap:10px}
+button{font:inherit;cursor:pointer;justify-content:center;gap:9px;background:transparent;color:var(--dim);border:1px solid transparent;border-radius:10px;height:38px;width:38px;padding:0;transition:background .2s,color .2s;touch-action:manipulation}
+button:hover{background:var(--soft);color:var(--ink)}
+button:focus-visible,input:focus-visible{outline:2px solid var(--tone);outline-offset:3px}
+button svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.actions button{background:var(--soft);border-color:var(--line)}
+main{display:flex;flex-direction:column;align-items:center;height:calc(100dvh - 80px);min-height:430px;padding-bottom:clamp(26px,7vh,84px)}
+#stage{flex:1;width:100%;position:relative;display:grid;place-items:center;container-type:size}
+#crystal{position:absolute;width:min(100cqh,106vw,770px);aspect-ratio:1;top:48%;left:50%;transform:translate(-50%,-50%);max-width:100%;z-index:1}
+.shadow{position:absolute;width:min(50cqh,51vw,360px);height:5%;top:calc(48% + min(40cqh,40vw,308px));border-radius:100%;background:radial-gradient(ellipse,#0c94fc52,transparent 70%);filter:blur(7px)}
+.light .shadow{background:radial-gradient(ellipse,#1c549862,transparent 70%)}
+.deck{position:relative;width:min(512px,calc(100% - 32px));padding:7px 7px 5px;background:var(--panel);border:1px solid var(--line);border-radius:20px;box-shadow:0 18px 60px #0002, inset 0 1px #ffffff06}
+.modes{display:grid;grid-template-columns:1fr 1.4fr 1.15fr 1fr;gap:4px}
+.modes button{width:100%;font-size:14px;font-weight:550;letter-spacing:.1px;height:42px}
+.modes [aria-pressed=true]{background:color-mix(in srgb,var(--tone) 12%,transparent);color:var(--tone);border-color:color-mix(in srgb,var(--tone) 30%,transparent);border-radius:13px}
+.timeline{padding:9px 11px 6px;border-top:1px solid var(--line);margin:7px 4px 0;gap:4px}
+.timeline button{flex:none;width:34px;height:34px}#play{color:var(--ink);background:var(--soft);border-radius:50%}
+.pause{stroke-width:3.5}.play{display:none;fill:currentColor;stroke:none}.paused .play{display:block}.paused .pause{display:none}
+input{appearance:none;min-width:50px;flex:1;height:22px;margin:0 9px;background:linear-gradient(to right,var(--tone) var(--pct,0%),var(--track) var(--pct,0%)) center/100% 4px no-repeat;cursor:pointer}
+input::-webkit-slider-thumb{appearance:none;background:var(--tone);width:13px;height:13px;border-radius:50%;box-shadow:0 0 12px color-mix(in srgb,var(--tone) 55%,transparent)}
+input::-moz-range-thumb{background:var(--tone);width:13px;height:13px;border:0;border-radius:50%}
+output{font:600 15px "Segoe UI",sans-serif;font-variant-numeric:tabular-nums;color:var(--tone);min-width:48px;text-align:right}
+@media(max-width:550px){header{height:66px}.brand{font-size:17px}.brand svg{width:26px}main{height:calc(100dvh - 66px)}.modes button{font-size:12px;gap:5px}.modes button svg{width:15px}.timeline{padding-inline:4px}.deck{margin-bottom:3vh}}
+@media(max-width:380px){.modes button svg{display:none}}
+@media(max-height:620px){header{height:50px}main{height:calc(100dvh - 50px);padding-bottom:12px;min-height:340px}.deck{margin:0}}

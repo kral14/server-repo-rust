@@ -8,6 +8,7 @@ are permitted.
 
 import base64
 import hmac
+import hashlib
 import ipaddress
 import json
 import os
@@ -35,7 +36,7 @@ MANIFEST_ACCEPT = (
     "application/vnd.docker.distribution.manifest.list.v2+json, "
     "application/vnd.docker.distribution.manifest.v2+json"
 )
-UPDATER_VERSION = "2.1.0"
+UPDATER_VERSION = "2.2.0"
 VERSION_RE = re.compile(r"^v\d+\.\d+\.\d+$")
 DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 SUFFIX_RE = re.compile(r"^[a-z0-9-]+(?:\.[a-z0-9-]+)+$")
@@ -1047,7 +1048,7 @@ UPDATE_STEPS = {
     "resolving": 3, "inspecting": 8, "pulling": 15, "verifying_image": 43,
     "compatibility": 48, "backing_up": 53, "checking_backup": 59,
     "replacing": 65, "snapshot": 70, "creating": 75, "starting": 81,
-    "validating": 87, "checking_db": 94, "done": 100,
+    "validating": 87, "checking_db": 94, "gateway_sync": 96, "gateway_check": 98, "done": 100,
 }
 
 
@@ -1391,7 +1392,209 @@ def check_update_protocol(image_ref, metadata):
         run_cmd(["docker", "rm", "-v", cid], timeout=30)
 
 
-def perform_update(version, expected_digest=None):
+# Only read packaged code from a never-started, digest-pinned image. The web
+# container and its writable mounts are not trusted sources of host programs.
+BUNDLE_LABEL = "io.masterdeploy.gateway-bundle"
+PUBLIC_DIR = Path("/data/mdpublic")
+ASSET_CACHE = Path("/data/mdupdate/gateway-assets")
+BUNDLE_LIMIT = 1024 * 1024
+
+
+def _bundle_id(files):
+    return hashlib.sha256(b''.join(
+        name.encode() + b'\0' + hashlib.sha256(files[name]).digest()
+        for name in sorted(REQUIRED_GATEWAY_ASSETS)
+    )).hexdigest()
+
+
+def _read_bundle(image_ref):
+    if not re.fullmatch(re.escape(FIXED_IMAGE) + r"@sha256:[0-9a-f]{64}", image_ref):
+        raise RuntimeError("Gateway üçün təsdiqlənmiş MasterDeploy imici lazımdır.")
+    cid = run_cmd(["docker", "create", "--network", "none", image_ref], timeout=30).stdout.strip()
+    if not re.fullmatch("[a-f0-9]{64}", cid):
+        raise RuntimeError("Gateway paketi üçün müvəqqəti konteyner yaradılmadı.")
+    try:
+        files = {}
+        with tempfile.TemporaryDirectory(prefix="md-bundle-") as tmp:
+            for name in REQUIRED_GATEWAY_ASSETS:
+                dst = Path(tmp) / name
+                run_cmd(["docker", "cp", cid + ":/opt/mdupdate/gateway-assets/" + name, str(dst)], timeout=15)
+                if dst.is_symlink() or not dst.is_file() or not 0 < dst.stat().st_size <= BUNDLE_LIMIT:
+                    raise RuntimeError(f"Gateway paketi natamamdır ({name}).")
+                data = dst.read_bytes()
+                data.decode("utf-8")
+                if name.endswith(".py"):
+                    compile(data, name, "exec")
+                files[name] = data
+        return files
+    finally:
+        run_cmd(["docker", "rm", "-v", cid], timeout=20)
+
+
+def _replace_asset(path, data, mode):
+    if path.parent.is_symlink() or path.is_symlink():
+        raise RuntimeError("Gateway faylında simvolik keçid qəbul edilmir.")
+    if data is None:
+        path.unlink(missing_ok=True)
+        return
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".md-")
+    try:
+        with os.fdopen(fd, "wb") as out:
+            out.write(data)
+            out.flush()
+            os.fsync(out.fileno())
+        os.chmod(tmp, mode)
+        os.replace(tmp, path)
+    finally:
+        Path(tmp).unlink(missing_ok=True)
+
+
+def _gateway_active():
+    result = run_cmd(["systemctl", "is-active", "mdpublic.service"], timeout=10, check=False)
+    if result.stdout.strip() in ("inactive", "failed", "unknown"):
+        return False
+    if result.stdout.strip() != "active" or result.returncode != 0:
+        raise RuntimeError("Gateway xidmətinin vəziyyəti müəyyən edilmədi.")
+    return True
+
+
+def _report():
+    try:
+        report = json.loads((PUBLIC_DIR / "report/status.json").read_text(encoding="utf-8"))
+        if isinstance(report.get("routes"), dict) and abs(time.time()-float(report["time"])) <= 90:
+            return report
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        pass
+    return {}
+
+
+def _route_healthy(route):
+    return (isinstance(route, dict) and route.get("active") is True
+            and not route.get("pending") and not str(route.get("route_status")).startswith("5"))
+
+
+def _wait_gateway(bundle_id, after_ns, protected, *, modern=True):
+    path = PUBLIC_DIR / "report/status.json"
+    for _ in range(45):
+        report = _report()
+        if (report and path.is_file() and path.stat().st_mtime_ns > after_ns
+                and (not modern or (report.get("gateway_bundle") == bundle_id and "cleanup" in report))
+                and all(_route_healthy(report["routes"].get(slug)) for slug in protected)
+                and _gateway_active()):
+            return
+        time.sleep(1)
+    raise RuntimeError("Gateway yeni xidmət hesabatını və əvvəlki aktiv marşrutları təsdiqləmədi.")
+
+
+class GatewayBundle:
+    def __init__(self, image_ref, metadata):
+        self.before = {}
+        self.changed = []
+        self.live = False
+        self.digest = None
+        self.protected = set()
+        self.previous = {}
+        label = ((metadata.get("Config") or {}).get("Labels") or {}).get(BUNDLE_LABEL)
+        if label is None:  # Legacy rollback image. Do not downgrade host code implicitly.
+            return
+        if label != "1":
+            raise RuntimeError("Gateway paketinin protokolu uyğun deyil.")
+        self.files = _read_bundle(image_ref)
+        self.digest = _bundle_id(self.files)
+        if b'gateway_bundle' not in self.files["controller.py"] or b'verify_staged' not in self.files["controller.py"]:
+            raise RuntimeError("Gateway paketində keçid təsdiqi yoxdur.")
+        self.live = _gateway_active()
+        if not self.live:
+            enabled = (PUBLIC_DIR / "controller.py").is_file() and run_cmd(
+                ["systemctl", "is-enabled", "mdpublic.service"], check=False, timeout=10
+            ).stdout.strip() == "enabled"
+            if enabled or (PUBLIC_DIR / "split-edge").exists():
+                raise RuntimeError("Gateway bağlantısının idarəedici xidməti işləmir.")
+        if self.live:
+            self.previous = _report()
+            self.protected = {slug for slug,r in self.previous.get("routes",{}).items()
+                              if _route_healthy(r)}
+        for folder in ([ASSET_CACHE, PUBLIC_DIR] if self.live else [ASSET_CACHE]):
+            if folder.is_symlink() or not folder.is_dir() or folder.stat().st_mode & 0o022 or folder.stat().st_uid != 0:
+                raise RuntimeError(f"Gateway qovluğu etibarlı deyil ({folder}).")
+            for name in REQUIRED_GATEWAY_ASSETS:
+                path = folder / name
+                if path.is_symlink() or (path.exists() and (not path.is_file() or path.stat().st_size > BUNDLE_LIMIT)):
+                    raise RuntimeError(f"Gateway faylı təhlükəsiz deyil ({name}).")
+                self.before[path] = (path.read_bytes(), path.stat().st_mode & 0o777) if path.exists() else (None, 0)
+
+        if self.live:
+            # Docker bind-mounts this individual file. Replacing it cannot update a live mount.
+            old = self.before[PUBLIC_DIR / "include.conf"][0]
+            if not old or old.splitlines() != self.files["include.conf"].splitlines():
+                raise RuntimeError("Gateway Nginx konfiqurasiyası dəyişib. Əvvəlcə Gateway quraşdırmasını yeniləyin.")
+
+    def apply(self, status=None):
+        if not self.digest:
+            return
+        if status is not None:
+            update_step(status, "gateway_sync", "MasterGateway paketi panel versiyasına uyğunlaşdırılır.")
+        for path, (old, _) in self.before.items():
+            data = self.files[path.name]
+            if old != data:
+                _replace_asset(path, data, 0o644 if path.name == "include.conf" else 0o600)
+                self.changed.append(path)
+        if not self.live:
+            return  # Do not install/start a disabled plugin or change the network topology.
+        self.restarted = (any(p.parent == PUBLIC_DIR for p in self.changed)
+                          or _report().get("gateway_bundle") != self.digest)
+        after = time.time_ns()
+        if self.restarted:
+            run_cmd(["systemctl", "restart", "mdpublic.service"], timeout=30)
+        if status is not None:
+            update_step(status, "gateway_check", "Gateway xidmətinin hesabatı və aktiv marşrutlar yoxlanılır.")
+        _wait_gateway(self.digest, after, self.protected)
+
+    def rollback(self):
+        for path in reversed(self.changed):
+            _replace_asset(path, *self.before[path])
+        if getattr(self, "restarted", False):
+            after = time.time_ns()
+            run_cmd(["systemctl", "restart", "mdpublic.service"], timeout=30)
+            old = self.previous.get("gateway_bundle")
+            _wait_gateway(old, after, self.protected, modern=bool(old))
+
+
+def repair_current_gateway():
+    # Local maintenance only. Never take a path, digest, command or URL from the UI.
+    info = json.loads(run_cmd(["docker", "inspect", FIXED_CONTAINER], timeout=15).stdout)[0]
+    ref = info["Config"]["Image"]
+    if not re.fullmatch(re.escape(FIXED_IMAGE) + r"@sha256:[0-9a-f]{64}", ref):
+        raise RuntimeError("Panel imici sabit digest ilə işə salınmalıdır.")
+    meta = json.loads(run_cmd(["docker", "image", "inspect", ref], timeout=15).stdout)[0]
+    if ref not in meta.get("RepoDigests", []) or meta["Id"] != info["Image"]:
+        raise RuntimeError("Panel imicinin mənşəyi təsdiqlənmədi.")
+    bundle = GatewayBundle(ref, meta)
+    if not bundle.digest:
+        raise RuntimeError("Əvvəlcə paneli Gateway paketli versiyaya yeniləyin.")
+    try:
+        bundle.apply()
+    except Exception:
+        bundle.rollback()
+        raise
+    return bundle.digest
+
+
+def _lock_gateway_update():
+    import fcntl
+    lock = open("/data/mdupdate/.bundle.lock", "a")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        lock.close()
+        raise RuntimeError("Başqa yeniləmə və ya Gateway bərpası gedir.")
+    return lock
+
+
+def perform_update(version, expected_digest=None, *, preloaded=False):
+    # preloaded is reserved for the local root CLI. The panel always resolves GHCR.
+    if preloaded and (not VERSION_RE.fullmatch(version) or not DIGEST_RE.fullmatch(expected_digest or "")):
+        raise ValueError("Yerli yeniləmə üçün dəqiq versiya və imic digest-i lazımdır.")
     global UPDATE_RUNNING
     started = utc_now()
     status = {
@@ -1403,7 +1606,7 @@ def perform_update(version, expected_digest=None):
         "previous_image": None,
         "rollback_container": None,
         "backup_path": None,
-        "message": f"{version} GHCR digest yoxlanılır...",
+        "message": f"{version} yerli imic yoxlanılır..." if preloaded else f"{version} GHCR digest yoxlanılır...",
         "started_at": started,
         "finished_at": None,
     }
@@ -1417,9 +1620,11 @@ def perform_update(version, expected_digest=None):
     mfa_expected = 204
     stopping = False
     rollback_name = None
+    bundle = None
+    bundle_lock = None
 
     try:
-        digest = resolve_ghcr_digest(version, expected_digest)
+        digest = expected_digest if preloaded else resolve_ghcr_digest(version, expected_digest)
         image_ref = f"{FIXED_IMAGE}@{digest}"
         status.update(digest=digest, step="inspecting", message="Mövcud konteyner konfiqi oxunur...")
         save_status(status)
@@ -1440,15 +1645,16 @@ def perform_update(version, expected_digest=None):
 
         create_args, extra_networks = build_docker_create_args(info, env_file, image_ref)
 
-        status.update(step="pulling", message=f"{version} imici endirilir...")
-        save_status(status)
-        run_cmd(["docker", "pull", image_ref], timeout=300)
+        if not preloaded:
+            status.update(step="pulling", message=f"{version} imici endirilir...")
+            save_status(status)
+            run_cmd(["docker", "pull", image_ref], timeout=300)
 
         update_step(status, "verifying_image", "Yüklənmiş imicin bütövlüyü və platforması yoxlanılır.")
         pulled_raw = run_cmd(["docker", "inspect", image_ref], timeout=15).stdout
         pulled_info = json.loads(pulled_raw)[0]
         repo_digests = pulled_info.get("RepoDigests") or []
-        if not any(d.endswith(digest) for d in repo_digests):
+        if image_ref not in repo_digests:
             raise RuntimeError("Endirilmiş imicin digest-i gözlənilənlə uyğun gəlmir.")
         arch = f"{pulled_info.get('Os')}/{pulled_info.get('Architecture')}"
         if arch != "linux/amd64":
@@ -1457,6 +1663,11 @@ def perform_update(version, expected_digest=None):
         status.update(step="compatibility", message="Panelin host yeniləyicisi ilə uyğunluğu yoxlanılır…")
         save_status(status)
         check_update_protocol(image_ref, pulled_info)
+        if ((pulled_info.get("Config") or {}).get("Labels") or {}).get(BUNDLE_LABEL) is not None:
+            bundle_lock = _lock_gateway_update()
+            bundle = GatewayBundle(image_ref, pulled_info)
+        elif tuple(map(int, version[1:].split("."))) >= (1, 0, 204):
+            raise RuntimeError("Bu panel imicində tələb olunan Gateway paketi yoxdur.")
 
         status.update(step="backing_up", message="SQLite backup yaradılır və yoxlanılır...")
         save_status(status)
@@ -1516,6 +1727,10 @@ def perform_update(version, expected_digest=None):
         status.update(step="validating", message="Yeni konteyner və DB yoxlanılır...")
         save_status(status)
         validate_rolled_out(base_url, version, pre_counts, expected_mounts_count, mfa_expected, status=status)
+        if bundle is not None:
+            bundle.apply(status)
+            status["gateway_bundle"] = bundle.digest
+            status["gateway_state"] = "verified" if bundle.live else "cached"
 
         status.update(
             state="succeeded",
@@ -1526,6 +1741,12 @@ def perform_update(version, expected_digest=None):
         save_status(status)
     except Exception as exc:
         err_msg = mask_text(exc)
+        bundle_error = ""
+        if bundle is not None:
+            try:
+                bundle.rollback()
+            except Exception as undo:
+                bundle_error = mask_text(undo)
         if stopping and rollback_name:
             # A journal write failure must never prevent restoration.
             try:
@@ -1582,8 +1803,13 @@ def perform_update(version, expected_digest=None):
                 message=f"Yeniləmə başladıla bilmədi: {err_msg}",
                 finished_at=utc_now(),
             )
+        if bundle_error:
+            status.update(state="failed", step="rollback_failed",
+                          message="Gateway bərpası təsdiqlənmədi. " + bundle_error + " / " + status["message"])
         save_status(status)
     finally:
+        if bundle_lock:
+            bundle_lock.close()
         if env_file and env_file.exists():
             try:
                 env_file.unlink()
@@ -1826,6 +2052,7 @@ def handle_request(payload):
     if action == "status":
         st = load_status()
         st["updater_version"] = UPDATER_VERSION
+        st["gateway_auto_sync"] = True
         st["capabilities"] = CAPABILITIES
         return 200, st
 
@@ -1906,7 +2133,15 @@ def serve():
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] == ["expected-mfa"]:
+    if len(sys.argv) == 4 and sys.argv[1] == "install-preloaded":
+        if os.geteuid() != 0 or load_status().get("state") == "running":
+            sys.exit("Local root access and an idle updater are required.")
+        perform_update(sys.argv[2], sys.argv[3], preloaded=True)
+        sys.exit(0 if load_status()["state"] == "succeeded" else 1)
+    elif sys.argv[1:] == ["sync-gateway"]:
+        with _lock_gateway_update():
+            print(repair_current_gateway())
+    elif sys.argv[1:] == ["expected-mfa"]:
         print(expected_mfa_code(DB_FILE) if DB_FILE.exists() else 403)
     elif sys.argv[1:] == ["snapshot"]:
         print(frozen_snapshot())

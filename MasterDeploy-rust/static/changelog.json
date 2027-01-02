@@ -1,5 +1,17 @@
 [
   {
+    "version": "v1.0.205",
+    "date": "02.01.2027 17:24",
+    "changes": [
+      "Serverlər bölməsində seçilmiş uzaq server üçün yuxarı paneldən SSH terminalını açmaq və alətləri quraşdırmaq olur. Docker, Git və digər alətlər üçün quraşdırma jurnalı canlı göstərilir.",
+      "Yüklənmə zamanı şüşə D və uçan terminal işarəsi görünür. Panelin yenilənməsində və MasterGateway quraşdırılmasında loqo mərhələlərin faizinə uyğun dolur.",
+      "Əvvəlki konteyner cavab vermədikdə sağlam yeni versiyaya keçid və Gateway marşrutunun təsdiqi təkmilləşdirilib.",
+      "Panel ikonları və qrafiklər yerli fayllardan yüklənir. Server kartlarında təkrarlanan düymələr çıxarılıb.",
+      "Host yeniləyicisi 2.2.0 ilə MasterGateway köməkçisi panel yeniləməsi zamanı avtomatik uyğunlaşdırılır. Köhnə hostlarda ilk dəfə Asistandan avtomatlaşdırmanı aktivləşdirin.",
+      "Yeniləmənin sonunda Gateway paketinin və aktiv marşrutların təsdiqi gözlənilir. Xəta olarsa əvvəlki fayllar və panel bərpa edilir."
+    ]
+  },
+  {
     "version": "v1.0.203",
     "date": "01.01.2027 20:11",
     "changes": [

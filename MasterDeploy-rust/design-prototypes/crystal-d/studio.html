@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="az">
+<head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MasterDeploy · Loqo studiyası</title>
+<link rel="icon" href="data:,">
+<style>/*style*/</style>
+</head>
+<body>
+<canvas id="stars" aria-hidden="true"></canvas>
+<header>
+  <div class="brand"><!--brand-->MasterDeploy</div>
+  <div class="actions">
+   <button id="theme" aria-label="Açıq fon" title="Açıq fon"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></svg></button>
+   <button id="full" aria-label="Tam ekran" title="Tam ekran"><svg viewBox="0 0 24 24"><path d="M3 9V4h5m8 0h5v5m0 6v5h-5m-8 0H3v-5"/></svg></button>
+  </div>
+</header>
+<main>
+  <section id="stage" aria-label="MasterDeploy animasiyası">
+    <div class="shadow"></div>
+    <canvas id="crystal" aria-label="Şüşə D və süzülən terminal işarəsi"></canvas>
+    <p id="fallback" hidden>3D görünüş üçün brauzerdə WebGL 2-ni aktiv et.</p>
+  </section>
+  <section class="deck" aria-label="Animasiya idarəsi">
+    <div class="modes" role="group" aria-label="Vəziyyət">
+      <button data-mode="idle"><svg viewBox="0 0 24 24"><path d="M2 12c3.5 0 3.5-7 6.5-7s3.5 14 7 14 3-7 6.5-7"/></svg>Adi</button>
+      <button data-mode="loading" aria-pressed="true"><svg viewBox="0 0 24 24"><path d="M3 16q2-2 5 0t5 0 6 0l2 .5M3 20h18M12 3v9m-4-4 4 4 4-4"/></svg>Yüklənmə</button>
+      <button data-mode="success"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6"/></svg>Uğurlu</button>
+      <button data-mode="error"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v6m0 3v.2"/></svg>Xəta</button>
+    </div>
+    <div class="timeline">
+      <button id="play" title="Fasilə" aria-label="Fasilə"><svg viewBox="0 0 24 24"><path class="pause" d="M9 6v12m6-12v12"/><path class="play" d="M7 4v16l12-8Z"/></svg></button>
+      <button id="reset" title="Əvvəldən başlat" aria-label="Əvvəldən başlat"><svg viewBox="0 0 24 24"><path d="M4 4v6h6M4 10a8 8 0 1 1 .7 6"/></svg></button>
+      <input type="range" id="progress" min="0" max="100" value="0" aria-label="Dolma faizi">
+      <output id="pct" for="progress">0%</output>
+    </div>
+  </section>
+</main>
+<!--license-->
+<script>/*code*/</script>
+</body></html>

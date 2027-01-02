@@ -1,9 +1,22 @@
 """Reconcile authenticated publication requests. No shell calls or user-provided Nginx directives."""
+import hashlib
 import concurrent.futures, http.client, ipaddress, json, os, re, sqlite3, subprocess, time, uuid
 from contextlib import closing
 import remote, funnel
 from pathlib import Path
 
+# Computed once at process start. A stale process must not attest to replacement files.
+def _loaded_bundle():
+    names = ('controller.py','funnel.py','host_bridge.py','include.conf','remote.py','site.template')
+    try:
+        return hashlib.sha256(b''.join(
+            name.encode()+b'\0'+hashlib.sha256(Path(__file__).with_name(name).read_bytes()).digest()
+            for name in names
+        )).hexdigest()
+    except OSError:
+        return None
+
+LOADED_BUNDLE = _loaded_bundle()
 ROOT=Path('/data/mdpublic')
 CERT=Path('/data/mdhttps')
 OUT=CERT/'public-routes'
@@ -645,6 +658,13 @@ def verify_staged(db, apps, routes, secrets):
         _attempt_checks.pop(key)
     return prepared
 
+def record_prepared(route, role, ident, candidate, slug):
+    route.setdefault('prepared', {})[role] = dict(
+        app_id=ident, deploy_id=candidate['deploy_id'],
+        container_name=candidate['container_name'], host_port=candidate['host_port'],
+        container_port=candidate['container_port'], http=candidate['http'].get(slug))
+
+
 def check_new_forward(ident, address, secret, host, health):
     # MD_BOUND checks Docker port mapping only. sshd may still deny forwarding.
     # Verify an actual response once per new socket, never on every sync.
@@ -795,6 +815,11 @@ def sync():
             r['check_pending']=bool(manual_due)
 
             if not a and not b:
+                # Recovery from a dead V1. Only attest the private HTTP probe. Public
+                # nginx continues returning 503 until the panel commits the new snapshot.
+                if split and '.' in slug and not secondary and primary in candidates:
+                    record_prepared(r, 'active', primary, candidates[primary], slug)
+                    r['recovery_prepared'] = True
                 if primary in remote.errors:
                     r.update(message=remote.errors[primary],pending=True)
                 state='ready' if edge or '.' in slug else (certificate(host) if (CERT/'live'/host/'fullchain.pem').is_file() else 'none')
@@ -859,11 +884,7 @@ def sync():
                 r.update(active=True)
                 for role,ident in (('active',primary),('backup',secondary)):
                     if ident in candidates:
-                        candidate = candidates[ident]
-                        r.setdefault('prepared',{})[role] = dict(
-                            app_id=ident, deploy_id=candidate['deploy_id'],
-                            container_name=candidate['container_name'], host_port=candidate['host_port'],
-                            container_port=candidate['container_port'], http=candidate['http'].get(slug))
+                        record_prepared(r, role, ident, candidates[ident], slug)
                 p_meta = remote.active_meta.get(primary) or _LOCAL_TARGET_META.get(primary)
                 if p_meta and primary in apps:
                     r['active_app_id'] = primary
@@ -927,10 +948,12 @@ def sync():
     if split and not edge_connected():
         zone = ''
         for item in report.values():
+            item.pop('recovery_prepared', None)
+            item.pop('prepared', None)
             item.update(active=False,pending=True,message='Gateway bağlantısı bərpa olunur…')
     peer=discover_container_ip(NGINX_CONTAINER)
     atomic(ROOT/'report/nginx-peer', f'{int(time.time())} {peer}')
-    atomic(ROOT/'report/status.json',json.dumps(dict(time=int(time.time()),cleanup=retiring,routes=report,local_ports=local_ports,cloudflare_zone=zone,cloudflare_prepared=prepared,suffix=SUFFIX,funnel={'available':sorted(ports),'shared':shared},probes_enabled=periodic_enabled),ensure_ascii=False))
+    atomic(ROOT/'report/status.json',json.dumps(dict(time=int(time.time()),gateway_bundle=LOADED_BUNDLE,cleanup=retiring,routes=report,local_ports=local_ports,cloudflare_zone=zone,cloudflare_prepared=prepared,suffix=SUFFIX,funnel={'available':sorted(ports),'shared':shared},probes_enabled=periodic_enabled),ensure_ascii=False))
 
 if __name__=='__main__':
     for path in remote.SOCKETS.glob('*.sock'):

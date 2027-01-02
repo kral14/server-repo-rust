@@ -225,6 +225,32 @@ class UpdaterTests(unittest.TestCase):
         self.assertTrue(any(c[:3] == ["docker", "rename", "masterdeploy-before-v1.0.192"] for c in calls))
         self.assertTrue(any(c[:3] == ["docker", "start", "masterdeploy"] for c in calls))
 
+        # Panel validation succeeds but the gateway cannot confirm its new code.
+        def bundled(args, **kw):
+            result = fake_run(args, **kw)
+            if args[:2] == ["docker", "inspect"] and "@" in args[2]:
+                meta = json.loads(result.stdout)
+                meta[0]["Config"]["Labels"][updater.BUNDLE_LABEL] = "1"
+                result.stdout = json.dumps(meta)
+            return result
+
+        with mock.patch.object(updater, "resolve_ghcr_digest", return_value=digest), \
+             mock.patch.object(updater, "run_cmd", side_effect=bundled), \
+             mock.patch.object(updater, "http_status", side_effect=fake_http), \
+             mock.patch.object(updater, "_lock_gateway_update") as lock, \
+             mock.patch.object(updater, "validate_rolled_out") as validate, \
+             mock.patch.object(updater, "GatewayBundle") as package:
+            package.return_value.apply.side_effect = RuntimeError("synthetic gateway failure")
+            updater.perform_update("v1.0.204")
+            validate.assert_called_once()
+            package.return_value.rollback.assert_called_once()
+            lock.return_value.close.assert_called_once()
+        st = updater.load_status()
+        self.assertEqual(st["state"], "rolled_back")
+        self.assertIn("synthetic gateway failure", st["message"])
+        with closing(sqlite3.connect(db)) as con:
+            self.assertEqual(con.execute("SELECT id FROM original").fetchone(), (42,))
+
         # Unhealthy rollback must honestly report rollback_unhealthy (not lie as rolled_back)
         with mock.patch.object(updater, "resolve_ghcr_digest", return_value=digest), \
              mock.patch.object(updater, "run_cmd", side_effect=fake_run), \

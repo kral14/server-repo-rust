@@ -43,7 +43,7 @@ RUN /opt/lib/ld-linux-x86-64.so.2 --library-path /opt/py/lib:/opt/lib /opt/py/bi
         # Branches are real Git commits and use only preloaded base images.
         sh(remote,"""cd /repo
 printf 'FROM nginx:alpine\\nCOPY default.conf /etc/nginx/conf.d/default.conf\\n' > Dockerfile
-for v in 1 2 3 4 5; do
+for v in 1 2 3 4 5 6; do
   code=200; [ "$v" != 2 ] || code=500
   echo "server { listen 8080; location / { return $code 'V$v'; } }" > default.conf
   git add .;git commit -q -m "V$v"; git branch "v$v"
@@ -210,6 +210,20 @@ def exercise(target,host,nginx,panel):
         thread.join()
         print('samples',len(samples),collections.Counter(r for _,r in samples),'max gap ms',round(1000*max((b[0]-a[0] for a,b in zip(samples,samples[1:])),default=0)))
     assert all(r[0]==200 and r[1] in ('V1','V3','V4') for _,r in samples)
+    # Legacy V1 snapshot says the wrong internal port, so the old route is dead.
+    # A fresh candidate must recover it without publishing before commit.
+    q("UPDATE applications SET active_container_port=8082 WHERE id='probe'")
+    c.remote._close_all_for('probe')
+    c.sync()
+    assert response()[0] == 503, response()
+    deploy(6)
+    for _ in range(35):
+        c.sync()
+        if response()==(200,'V6'):break
+        time.sleep(.25)
+    assert response()==(200,'V6'),response()
+    assert q("SELECT active_container_port,app_ready,deploy_strategy FROM applications WHERE id='probe'").fetchone()==(8080,1,'candidate_promote')
+    print('dead previous route recovered: 503 -> V6 HTTP 200')
     q("CREATE TRIGGER block_delete BEFORE DELETE ON applications BEGIN SELECT RAISE(ABORT,'final delete'); END")
     assert api('applications/probe',method='DELETE')[0]==202
     for _ in range(60):

@@ -230,11 +230,16 @@ pub async fn write_temp_ssh_key_async(prefix: &str, key_content: &str) -> Result
         .to_string_lossy()
         .into_owned();
 
-    tokio::fs::write(&temp_key_path, &normalized_key)
-        .await
-        .map_err(|e| format!("Müvəqqəti SSH açarı yazıla bilmədi: {}", e))?;
-
+    use tokio::io::AsyncWriteExt;
+    let mut options = tokio::fs::OpenOptions::new();
+    options.create_new(true).write(true);
+    #[cfg(unix)]
+    options.mode(0o600);
+    let mut file = options.open(&temp_key_path).await.map_err(|e| e.to_string())?;
     let guard = TempKeyGuard::new(temp_key_path);
+    file.write_all(normalized_key.as_bytes()).await.map_err(|e| e.to_string())?;
+    file.flush().await.map_err(|e| e.to_string())?;
+    drop(file);
     apply_private_file_permissions_async(guard.path()).await;
     Ok(guard)
 }

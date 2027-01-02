@@ -30,6 +30,7 @@ async function loadServers({manual=false}={}) {
             serverSelect?.removeAttribute('data-options-hash');
             currentServersList=[];
             currentSelectedServerId=null;
+            syncSelectedServerToolbar(null);
             if (serversList) serversList.innerHTML = `<div class="no-data"><span data-i18n="list.0">Hələ heç bir server əlavə edilməyib.</span></div>`;
             if (serverSelect) serverSelect.innerHTML = `<option value="" data-i18n="list.1">Öncə server əlavə edin</option>`;
             return;
@@ -49,10 +50,7 @@ async function loadServers({manual=false}={}) {
         }
 
         const selectedServer = servers.find(s => s.id === currentSelectedServerId);
-        const labelEl = document.getElementById('selected-server-label');
-        if (labelEl && selectedServer) {
-            labelEl.innerText = `Seçilib: ${selectedServer.name}`;
-        }
+        syncSelectedServerToolbar(selectedServer);
 
         const serversHash = JSON.stringify(servers.map(s => `${s.id}_${s.name}_${s.ip}_${s.ssh_user}_${s.host_key_status}_${s.host_key_fingerprint || ''}`));
         if (serversList && serversList.getAttribute('data-render-hash') !== serversHash) {
@@ -88,7 +86,6 @@ async function loadServers({manual=false}={}) {
                     </div>
                 </div>
 
-                ${hkStatus === 'local' ? '' : `<button type="button" class="btn btn-secondary btn-sm" onclick="event.stopPropagation();setupServer(this.closest('[data-server-id]').dataset.serverId,this)" title="Uzaq tətbiq serverində Docker, Git və curl yoxlanılır">Serveri hazırla</button>`}
                 <!-- Right Section: 4 Compact Metrics Side by Side in 1 Horizontal Line -->
                 <div id="server-metrics-${s.id}" class="server-metrics-grid" style="display: flex; align-items: center; gap: 0.5rem; flex-grow: 1; justify-content: flex-end; max-width: 750px;">
                     <!-- RAM -->
@@ -213,8 +210,20 @@ async function loadServerLiveMetrics(serverId) {
 let currentSelectedServerId = null;
 let currentServersList = [];
 
+function syncSelectedServerToolbar(server) {
+    const label = document.getElementById('selected-server-label');
+    if (label) label.textContent = server ? 'Seçilib: ' + server.name : '';
+    const remote = server && server.ip !== 'local' && server.host_key_status !== 'local';
+    document.querySelectorAll('#global-server-toolbar .md-ssh-action').forEach(button => {
+        button.disabled = !remote;
+        button.title = button.getAttribute('aria-label') + ' · ' +
+            (remote ? server.name + ' (' + server.ip + ')' : 'Uzaq server seç');
+    });
+}
+
 function selectServer(serverId) {
     currentSelectedServerId = serverId;
+    syncSelectedServerToolbar(currentServersList.find(s => s.id === serverId));
     
     // Highlight selected card with rotating glow animation class
     document.querySelectorAll('.server-card').forEach(card => {
@@ -238,7 +247,8 @@ function executeGlobalServerAction(action) {
     if (!server) return;
 
     if (action === 'edit') editServer(server.id);
-    else if (action === 'console') toggleServerConsole(server.id);
+    else if (action === 'console' || action === 'tools') openServerWorkspace(server.id, action);
+    else if (action === 'history') toggleServerConsole(server.id);
     else if (action === 'volumes') toggleServerVolumes(server.id);
     else if (action === 'delete') deleteServer(server.id, server.name);
     else if (action === 'check') checkConnection(server.id);
@@ -700,7 +710,7 @@ async function checkConnection(id, retry = false) {
     }
 
     if (statusEl) {
-        statusEl.innerHTML = `⏳ Yoxlanılır...`;
+        statusEl.innerHTML = `<span class="md-loader" aria-hidden="true"></span> Yoxlanılır...`;
         statusEl.style.color = '#ccc';
         statusEl.style.background = 'rgba(255,255,255,0.05)';
     }
@@ -771,7 +781,7 @@ async function checkConnection(id, retry = false) {
         } else {
             // Reconnecting state
             if (statusEl) {
-                statusEl.innerHTML = `🔄 Qoşulur (${state.failCount}/${maxRetries} - ${retrySec}s)`;
+                statusEl.innerHTML = `<span class="md-loader" aria-hidden="true"></span> Qoşulur (${state.failCount}/${maxRetries} - ${retrySec}s)`;
                 statusEl.style.color = '#ff9800';
                 statusEl.style.background = 'rgba(255, 152, 0, 0.1)';
             }
@@ -820,43 +830,6 @@ async function deleteServer(id, name) {
 }
 
 // Setup (Provision) server
-async function setupServer(id, button) {
-    const name = id;
-    if (button.disabled || !await showConfirmModal({
-        title: 'Serveri hazırla', confirmText: 'Quraşdır',
-        message: "Seçilmiş Ubuntu/Debian serverində çatışmayan Docker, Git və curl qurulsun? Docker işə salınacaq. MasterGateway və WireGuard panelin öz hostunda ayrıca qurulur."
-    })) return;
-    button.disabled = true;
-    button.setAttribute('aria-busy','true');
-    button.textContent = 'Hazırlanır…';
-    const dialog = document.createElement('dialog');
-    dialog.style.cssText = 'margin:auto;padding:20px;width:min(520px,90vw);border:1px solid #46536a;border-radius:12px;background:#131c29;color:#e4f3ff';
-    dialog.innerHTML = '<strong>Server hazırlığı</strong><pre role="log" style="white-space:pre-wrap;overflow-wrap:anywhere;max-height:50vh;overflow:auto;padding:12px 0"></pre><button class="btn btn-secondary">Bağla</button>';
-    document.body.append(dialog);
-    dialog.querySelector('button').onclick=()=>dialog.close();
-    dialog.onclose=()=>dialog.remove();
-    dialog.showModal();
-    const log=dialog.querySelector('pre');
-    log.textContent='SSH bağlantısı · Docker, Git və curl yoxlanılır…';
-    const t=Date.now();
-    const timer=setInterval(()=>{button.textContent='Hazırlanır · '+Math.floor((Date.now()-t)/1000)+' s'},1000);
-    try {
-        const res=await fetch('/api/servers/'+encodeURIComponent(id)+'/setup',{method:'POST'});
-        if(!res.ok) throw new Error(await res.text());
-        if(await res.json() !== true) throw new Error('Hazırlıq təsdiqlənmədi.');
-        log.textContent+='\n✓ Docker cavab verir. Git və curl hazırdır.';
-        addActivityLog('Server hazırlandı: '+name,'setup');
-    } catch(e) {
-        log.textContent+='\nXəta · '+e.message;
-        if(!dialog.open) showToast('Server hazırlığı təsdiqlənmədi.', 'error');
-    } finally {
-        clearInterval(timer);
-        button.textContent='Serveri hazırla';
-        button.disabled=false;
-        button.removeAttribute('aria-busy');
-    }
-}
-
 let currentProbedHostKey = null;
 
 async function openHostKeyModal(serverId) {
@@ -967,7 +940,7 @@ async function probeServerHostKey() {
     const probeBtn = document.getElementById('hk-probe-btn');
 
     if (errorBox) { errorBox.style.display = 'none'; errorBox.innerText = ''; }
-    if (probeBtn) { probeBtn.disabled = true; probeBtn.innerText = (window.mdI18n ? (probeBtn.setAttribute("data-i18n", "ui.52"), window.mdI18n.t("ui.52")) : '⏳ Oxunur...'); }
+    if (probeBtn) { probeBtn.disabled = true; probeBtn.innerText = (window.mdI18n ? (probeBtn.setAttribute("data-i18n", "ui.52"), window.mdI18n.t("ui.52")) : 'Oxunur...'); }
 
     try {
         currentProbedHostKey = null;

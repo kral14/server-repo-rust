@@ -72,7 +72,7 @@ async function openSystemUpdateModal() {
     } else {
         const container = document.getElementById('version-cards-list');
         if (container) {
-            container.innerHTML = '<div style="text-align:center; padding:30px; color:var(--text-secondary);"><span style="display:inline-block; animation:spin 1s linear infinite; margin-right:8px;">⏳</span> Versiyalar yoxlanılır...</div>';
+            container.innerHTML = '<div style="text-align:center; padding:30px; color:var(--text-secondary);"><span class="md-loader" aria-hidden="true"></span> Versiyalar yoxlanılır...</div>';
         }
     }
     await initSystemUpdates();
@@ -203,7 +203,7 @@ async function confirmVersionSwitch(version, isRollback) {
 const updateMilestones = {
     queued: 1, resolving: 3, inspecting: 8, pulling: 15, verifying_image: 43,
     compatibility: 48, backing_up: 53, checking_backup: 59, replacing: 65,
-    snapshot: 70, creating: 75, starting: 81, validating: 87, checking_db: 94
+    snapshot: 70, creating: 75, starting: 81, validating: 87, checking_db: 94, gateway_sync: 96, gateway_check: 98
 };
 const updateResumeKey = 'md-panel-update-v1';
 let panelUpdate = null;
@@ -260,7 +260,7 @@ function showVersionSwitchProgress(target, resume = null) {
         <h2 id="md-update-title">Yeniləmə terminalı</h2></div>
         <button type="button" class="mu-close" title="Bağla" aria-label="Bağla">×</button></header>
       <section><div class="mu-target"><span></span><time>00:00</time></div>
-        <div class="mu-state" role="status"><i></i><strong></strong><b>0%</b></div>
+        <div class="mu-state" role="status"><canvas class="md-meter" aria-hidden="true"></canvas><strong></strong><b>0%</b></div>
         <progress max="100" value="0" title="Faiz tamamlanan mərhələlərə əsaslanır" aria-label="Yeniləmə mərhələləri"></progress>
         <div class="mu-note">İrəliləyiş tamamlanan mərhələlərə əsaslanır.</div>
       </section>
@@ -271,6 +271,10 @@ function showVersionSwitchProgress(target, resume = null) {
     const $ = sel => dialog.querySelector(sel);
     const log = $('.mu-log');
     const bar = $('progress');
+    const meter = $('.md-meter');
+    import('/js/crystal-progress.js').then(m => m.mount(meter)).catch(() => {
+        // The CSS flight loop and numeric progress remain available without WebGL.
+    });
     const action = $('.mu-action');
     const badge = document.createElement('button');
     badge.type = 'button';
@@ -322,6 +326,8 @@ function showVersionSwitchProgress(target, resume = null) {
         dialog.dataset.mode = mode;
         $('strong').textContent = title;
         bar.value = next;
+        meter.dataset.state = mode;
+        meter.dataset.percent = next;
         $('b').textContent = next + '%';
         badge.textContent = title + ' · ' + next + '%';
     }

@@ -56,6 +56,8 @@ function mountWireGuard(container) {
     async function update(data) {
         if (busy) return;
         busy=true;
+        let installing=false;
+        el('#wg-state').classList.add('md-loading');
         el('#wg-error').textContent='';
         card.querySelectorAll('button').forEach(b=>b.disabled=true);
         try {
@@ -64,6 +66,7 @@ function mountWireGuard(container) {
                 journal.textContent+='\nSorğu icra olunur…';
                 const result=await api(data);
                 if(result.state==='installing'){
+                    installing=true;
                     el('#wg-state').textContent='Quraşdırılır…';
                     toggle.hidden=setup.hidden=true;
                     setTimeout(()=>{if(card.isConnected)update();},2000);
@@ -77,6 +80,7 @@ function mountWireGuard(container) {
             if(status.state){
                 el('#wg-body').hidden=true;
                 const running=status.state==='installing';
+                installing=running;
                 const missing=status.state==='missing_helper';
                 el('#wg-state').textContent=running?'Quraşdırılır…':missing?'Host bağlantısı yoxdur':status.state==='failed'?'Quraşdırma alınmadı':'Quraşdırılmayıb';
                 journal.textContent=status.message||'';
@@ -125,6 +129,7 @@ function mountWireGuard(container) {
             el('#wg-state').textContent='Yoxlama tələb olunur';
             journal.textContent+='\n'+e.message;
         } finally {
+            el('#wg-state').classList.toggle('md-loading',installing);
             busy=false;
             card.querySelectorAll('button').forEach(b=>b.disabled=false);
         }

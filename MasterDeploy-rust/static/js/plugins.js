@@ -84,7 +84,7 @@ function renderMasterGatewayCard(p) {
     const conflicts = Array.isArray(p.port_conflicts) ? p.port_conflicts : [];
     const hasConflict = !p.checks?.cloudflare_origin && conflicts.length > 0;
     const checksHtml = renderGatewayChecks(p.checks, conflicts);
-    const message = meta.raw === 'missing_helper' ? 'Panel hostuna bağlantı yoxdur. Uzaq tətbiq serveri üçün Serverlər → Serveri hazırla seçin. Gateway üçün Linux hostunda MasterDeploy qurulmalıdır.' : p.status_message || (p.installed ? 'Host gateway statusu yoxlanılır…' : 'Bir dəfə quraşdırın. Layihələri sonra ayrı-ayrılıqda qoşa bilərsiniz.');
+    const message = meta.raw === 'missing_helper' ? 'Panel hostuna bağlantı yoxdur. Uzaq tətbiq serveri üçün Serverlər → Alətlər → Serveri hazırla seçin. Gateway üçün Linux hostunda MasterDeploy qurulmalıdır.' : p.status_message || (p.installed ? 'Host gateway statusu yoxlanılır…' : 'Bir dəfə quraşdırın. Layihələri sonra ayrı-ayrılıqda qoşa bilərsiniz.');
     const safeUrl = safeTailscaleAuthUrl(p.funnel_login_url);
     const safeEnableUrl = safeTailscaleAuthUrl(p.funnel_enable_url);
     const isInstalling = meta.raw === 'installing' || meta.raw === 'uninstalling';
@@ -123,7 +123,7 @@ function renderMasterGatewayCard(p) {
                 ${!split && p.installed ? '<button type="button" class="btn btn-secondary btn-sm gw-stop-btn" id="gateway-uninstall">Modulu sil</button>' : ''}
             </div>
         </div>
-        <p class="gw-prov-msg ${meta.raw === 'checking' || isInstalling ? 'gw-loading' : ''}" role="status" aria-live="polite" id="gateway-status-msg">${escapePluginHtml(message)}</p>
+        <p class="gw-prov-msg ${meta.raw === 'checking' && !isInstalling ? 'gw-loading' : ''}" role="status" aria-live="polite" id="gateway-status-msg">${isInstalling ? '<canvas class="md-meter" aria-hidden="true"></canvas>' : ''}${escapePluginHtml(message)}</p>
         ${checksHtml ? `<details class="gw-diagnostics"><summary>Texniki məlumatlar</summary><div class="gw-prov-chips" aria-label="Asılılıqlar">${checksHtml}</div></details>` : ''}
         ${isInstalling ? `
             <div class="gw-prov-progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${progressPct}" aria-label="MasterGateway quraşdırma irəliləyişi">
@@ -221,6 +221,7 @@ function gatewayTerminal(title) {
     box.setAttribute('aria-label', 'MasterGateway terminalı');
     box.style.cssText = 'margin:auto;background:#101723;color:#edf6ff;width:min(680px,94vw);padding:16px;border:1px solid #39485e;border-radius:14px;box-shadow:0 0 0 100vmax #03081199';
     box.innerHTML = '<header style="display:flex;align-items:center;justify-content:space-between;gap:8px"><strong></strong><button class="btn btn-secondary btn-sm" type="button">Bağla</button></header><pre role="log" aria-live="polite" style="background:#080e18;border-radius:8px;padding:12px;margin:12px 0 0;height:min(330px,54dvh);overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;font:13px/1.65 monospace"></pre>';
+    box.querySelector('strong').classList.add('md-loading');
     box.querySelector('strong').textContent = 'MasterGateway · ' + title;
     const log = box.querySelector('pre');
     box.querySelector('button').onclick = () => box.close();
@@ -286,6 +287,7 @@ async function runGatewayTask(title, url, body) {
         task.write('Xəta · ' + err.message, '#ff8994');
     } finally {
         task.active = false;
+        task.box.querySelector('strong').classList.remove('md-loading');
         pluginRenderState = null;
         await loadPlugins();
     }
@@ -354,6 +356,14 @@ async function loadPlugins(manual = false) {
         const gwCard = container.querySelector('.gw-prov-card');
         const gwPlugin = plugins.find(x => x.id === 'mastergateway');
         if (gwCard && gwPlugin) {
+            const meter = gwCard.querySelector('.md-meter');
+            if (meter) {
+                meter.dataset.percent = gwCard.querySelector('.gw-prov-progress').getAttribute('aria-valuenow');
+                meter.dataset.state = 'running';
+                import('/js/crystal-progress.js').then(m => m.mount(meter)).catch(() => {
+                    // The progress bar and CSS fallback remain visible.
+                });
+            }
             const diagnostics = gwCard.querySelector('.gw-diagnostics');
             if (diagnostics && diagnosticsOpen) diagnostics.open = true;
             const recheckBtn = gwCard.querySelector('#gateway-recheck');

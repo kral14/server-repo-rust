@@ -1,10 +1,10 @@
 [package]
 name = "masterdeploy-rust"
-version = "1.0.203"
+version = "1.0.205"
 edition = "2021"
 
 [dependencies]
-axum = "0.7.4"
+axum = { version = "0.7.4", features = ["ws"] }
 tokio = { version = "1.36.0", features = ["full"] }
 sqlx = { version = "0.7.3", features = ["sqlite", "runtime-tokio-rustls", "uuid"] }
 uuid = { version = "1.7.0", features = ["v4", "serde"] }
@@ -18,6 +18,9 @@ argon2 = { version = "0.6.0", features = ["password-hash", "rand_core"] }
 getrandom = "0.4"
 async-trait = "0.1.92"
 totp-rs = { version = "5.7", features = ["qr", "gen_secret"] }
+
+[target.'cfg(unix)'.dependencies]
+nix = { version = "0.29", features = ["term", "signal", "fs", "ioctl"] }
 
 [lib]
 name = "masterdeploy_rust"

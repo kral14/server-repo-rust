@@ -301,7 +301,7 @@ async function installPgEngineOnServer() {
     const oldText = btn ? btn.innerHTML : '';
     if (btn) {
         btn.disabled = true;
-        btn.innerHTML = '⏳ Quraşdırılır (Docker + UFW)...';
+        btn.innerHTML = '<span class="md-loader" aria-hidden="true"></span> Quraşdırılır (Docker + UFW)...';
     }
 
     try {
@@ -378,7 +378,7 @@ async function generateNewPgDatabase() {
     const oldBtnText = btn ? btn.innerHTML : '';
     if (btn) {
         btn.disabled = true;
-        btn.innerHTML = '⏳ Baza və şifrə yaradılır...';
+        btn.innerHTML = '<span class="md-loader" aria-hidden="true"></span> Baza və şifrə yaradılır...';
     }
 
     try {

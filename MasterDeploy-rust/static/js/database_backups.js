@@ -5,6 +5,7 @@ window.loadDatabaseBackups = async function (create = false) {
     const history = document.getElementById('backup-history');
     const tr = (key, fallback) => window.mdI18n?.t(key) || fallback;
     button.disabled = true;
+    button.setAttribute('aria-busy','true');
     status.textContent = tr('backup.loading', 'Gözləyin…');
     try {
         const response = await fetch('/api/system/backups', { method: create ? 'POST' : 'GET' });
@@ -31,5 +32,6 @@ window.loadDatabaseBackups = async function (create = false) {
         status.textContent = tr('backup.failed', 'Ehtiyat nüsxə əməliyyatı uğursuz oldu.');
     } finally {
         button.disabled = false;
+        button.removeAttribute('aria-busy');
     }
 };

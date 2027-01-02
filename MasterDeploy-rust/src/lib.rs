@@ -21,6 +21,7 @@ pub mod models;
 pub mod executor;
 pub mod plugins;
 pub mod servers;
+mod server_terminal;
 pub mod ssh;
 pub mod status_probe;
 pub mod system;
