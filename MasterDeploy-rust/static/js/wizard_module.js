@@ -1098,7 +1098,8 @@ async function handleWizardDeploy(event) {
         }
         const envVarsString = envVarsList.join('\n');
 
-        const buildPackType = (typeof wizSelectedBuildOption !== 'undefined' && wizSelectedBuildOption) ? wizSelectedBuildOption : 'auto';
+        const buildPackType = document.getElementById('wiz-build-mode')?.value ||
+            (typeof wizSelectedBuildOption !== 'undefined' && wizSelectedBuildOption) || 'auto';
         let buildCommand = null;
         let runCommand = null;
         let dockerfilePath = null;
@@ -1134,10 +1135,6 @@ async function handleWizardDeploy(event) {
             privileged = dfPriv && dfPriv.checked ? 1 : 0;
         }
 
-        const buildModeSelect = document.getElementById('wiz-build-mode');
-        if (deployType === 'git' && buildModeSelect && buildModeSelect.value) {
-            buildPackType = buildModeSelect.value;
-        }
         const cPortInput = document.getElementById('wiz-container-port');
         const ctxInput = document.getElementById('wiz-build-context');
         const healthInput = document.getElementById('wiz-health-path');

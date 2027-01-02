@@ -1,5 +1,12 @@
 [
   {
+    "version": "v1.0.206",
+    "date": "02.01.2027 17:44",
+    "changes": [
+      "Yeni layihə yaradarkən yayımı dayandıran «Assignment to constant variable» xətası aradan qaldırıldı. Avtomatik, Dockerfile və Buildpack rejimlərində seçilmiş rejim və ona uyğun sahələr birlikdə göndərilir."
+    ]
+  },
+  {
     "version": "v1.0.205",
     "date": "02.01.2027 17:24",
     "changes": [

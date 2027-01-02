@@ -66,7 +66,8 @@ fi; sleep 0.05; done""")
         auth_errors = subprocess.run(['docker','logs',panel],stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,encoding='utf-8',errors='replace')
         for line in auth_errors.stdout.splitlines():
             if 'Gateway authorization' in line:print(line[-180:])
-        assert sh(remote,"docker ps -a --filter 'name=probe' -q")=='', 'test containers left behind'
+        remaining = sh(remote, "docker ps -a --filter 'name=probe' --format '{{.Names}} ({{.Status}})'")
+        assert not remaining, f"test containers left behind: {remaining}"
         print('no test app containers remain')
     except Exception:
         if len(made)==3:
